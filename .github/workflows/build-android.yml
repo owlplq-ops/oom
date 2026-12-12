@@ -1,0 +1,39 @@
+name: Build VyseTV Android (arm64)
+"on":
+  workflow_dispatch:
+  push:
+    branches: [main]
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Clone VyseTV and apply patch
+        run: |
+          git clone https://github.com/ayman700-UX/VyseTV.git app
+          cd app
+          git checkout 39ff90935598e57cda22dddda304c78a5271e71c
+          git submodule update --init --recursive
+          git apply ../patches/vysetv-orientation-arm64.patch
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.47.1
+          channel: stable
+          cache: true
+      - run: cp app/lib/data/server_config.example.dart app/lib/data/server_config.dart
+      - working-directory: app
+        run: flutter pub get
+      - working-directory: app
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+      - working-directory: app
+        run: flutter build apk --release --target-platform android-arm64 --split-per-abi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vysetv-android-arm64
+          path: app/build/app/outputs/flutter-apk/*.apk
+          retention-days: 7
+          if-no-files-found: error
