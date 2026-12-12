@@ -43,7 +43,7 @@ index cf69456..38b313a 100644
    windows:
      name: Windows (x64)
 diff --git a/android/app/build.gradle.kts b/android/app/build.gradle.kts
-index 58417a5..365117f 100644
+index 58417a5..ba0811b 100644
 --- a/android/app/build.gradle.kts
 +++ b/android/app/build.gradle.kts
 @@ -69,15 +69,16 @@ val mpvAarNatives = configurations.create("mpvAarNatives") {
@@ -85,14 +85,13 @@ index 58417a5..365117f 100644
    )
  )
  val doviBaseUrl = "https://github.com/edde746/libdovi-builds/releases/download/v$doviVersion"
-@@ -326,6 +315,10 @@ android {
+@@ -326,6 +315,9 @@ android {
          // flag during build.
          versionCode = flutter.versionCode
          versionName = flutter.versionName
-+        // Phone build: 64-bit ARM only (arm64-v8a), no 32-bit or x86 ABIs.
-+        ndk {
-+            abiFilters += listOf("arm64-v8a")
-+        }
++        // Phone build is arm64-v8a only, enforced by the build command
++        // (--target-platform android-arm64 --split-per-abi). No ndk abiFilters
++        // here: AGP rejects them together with split APK abi filters.
      }
  
      // the torrent engine runs as a program from the app's native-library folder, so those files
