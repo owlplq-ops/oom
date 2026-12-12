@@ -1,0 +1,765 @@
+diff --git a/.github/workflows/build.yml b/.github/workflows/build.yml
+index cf69456..38b313a 100644
+--- a/.github/workflows/build.yml
++++ b/.github/workflows/build.yml
+@@ -497,21 +497,24 @@ jobs:
+           cache: true
+       # The real server settings (the account server, the update addresses) are not in the
+       # repository: they come from the SERVER_CONFIG secret (lib/data/server_config.dart in
+-      # base64). A build without them would have no accounts and could never be updated, so it
+-      # stops instead.
++      # base64). This fork has no such secret, so it builds with the example settings instead:
++      # no accounts, no Party and no updater, everything else works.
+       - name: Write the server settings
+         shell: bash
+         env:
+           SERVER_CONFIG: ${{ secrets.SERVER_CONFIG }}
+         run: |
+           if [ -z "$SERVER_CONFIG" ]; then
+-            echo "::error::No SERVER_CONFIG secret: this build would have no accounts and no updater."
+-            exit 1
++            echo "::warning::No SERVER_CONFIG secret: building with the example settings (no accounts, no Party, no updater)."
++            cp lib/data/server_config.example.dart lib/data/server_config.dart
++          else
++            printf '%s' "$SERVER_CONFIG" | base64 -d > lib/data/server_config.dart
+           fi
+-          printf '%s' "$SERVER_CONFIG" | base64 -d > lib/data/server_config.dart
+           grep -q updateListAddresses lib/data/server_config.dart
+       - run: flutter pub get
+-      - run: flutter build apk --release --split-per-abi
++      - run: flutter analyze --no-fatal-infos --no-fatal-warnings
++      # This fork is for an Android phone: 64-bit ARM only.
++      - run: flutter build apk --release --target-platform android-arm64 --split-per-abi
+       # whisper.cpp (speech to words, for automatic subtitle sync): the bridge's functions exported
+       # by libvysetv_llama.so, where the app's Dart looks (lib/data/subtitles/whisper_sync.dart).
+       # 64-bit ARM phones must have it; an APK that carries the library must export them all.
+@@ -541,7 +544,7 @@ jobs:
+         with:
+           name: vysetv-android
+           path: build/app/outputs/flutter-apk/*.apk
+-          retention-days: 2 # a private repository has 500 MB for these
++          retention-days: 7
+ 
+   windows:
+     name: Windows (x64)
+diff --git a/android/app/build.gradle.kts b/android/app/build.gradle.kts
+index 58417a5..365117f 100644
+--- a/android/app/build.gradle.kts
++++ b/android/app/build.gradle.kts
+@@ -69,15 +69,16 @@ val mpvAarNatives = configurations.create("mpvAarNatives") {
+ val mpvNativeDir = layout.buildDirectory.dir("mpv-android").get().asFile
+ val mpvFfmpegJniDir = File(mpvNativeDir, "ffmpeg/jni")
+ val mpvLibcxxJniDir = File(mpvNativeDir, "libcxx/jni")
+-val mpvAbis = listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
++// Phone build: arm64-v8a only, so native downloads/checks skip other ABIs.
++val mpvAbis = listOf("arm64-v8a")
+ val extractMpvNatives = tasks.register<Sync>("extractMpvNatives") {
+   from(provider { zipTree(mpvAarNatives.singleFile) }) {
+     // (swscale: FFmpeg's video decoder for Media3 draws its frames with it)
+-    include("jni/*/libavcodec.so", "jni/*/libavutil.so", "jni/*/libswresample.so", "jni/*/libswscale.so")
++    include("jni/arm64-v8a/libavcodec.so", "jni/arm64-v8a/libavutil.so", "jni/arm64-v8a/libswresample.so", "jni/arm64-v8a/libswscale.so")
+     into("ffmpeg")
+   }
+   from(provider { zipTree(mpvAarNatives.singleFile) }) {
+-    include("jni/*/libc++_shared.so")
++    include("jni/arm64-v8a/libc++_shared.so")
+     into("libcxx")
+   }
+   into(mpvNativeDir)
+@@ -212,18 +213,6 @@ val doviArtifacts = mapOf(
+   "arm64-v8a" to Pair(
+     "aarch64-linux-android",
+     "9d2983fc86f2f9e6da54c3c84ba8ea3a528690619f312ff4620198071b84e9ae"
+-  ),
+-  "armeabi-v7a" to Pair(
+-    "armv7-linux-androideabi",
+-    "ed6fec8bf744e41c661b97f5fc4bf1197ebe9b09a140cbde369728e790ee3a68"
+-  ),
+-  "x86" to Pair(
+-    "i686-linux-android",
+-    "50f0a5606e617dff8976b9e7930a23272f4804882a35a6f0f2b2f2d3f8ed7135"
+-  ),
+-  "x86_64" to Pair(
+-    "x86_64-linux-android",
+-    "eba59678f89b792f5c6f802962e237542fe8328f6aa03a0a90ee77353dac3194"
+   )
+ )
+ val doviBaseUrl = "https://github.com/edde746/libdovi-builds/releases/download/v$doviVersion"
+@@ -326,6 +315,10 @@ android {
+         // flag during build.
+         versionCode = flutter.versionCode
+         versionName = flutter.versionName
++        // Phone build: 64-bit ARM only (arm64-v8a), no 32-bit or x86 ABIs.
++        ndk {
++            abiFilters += listOf("arm64-v8a")
++        }
+     }
+ 
+     // the torrent engine runs as a program from the app's native-library folder, so those files
+diff --git a/android/libass/build.gradle.kts b/android/libass/build.gradle.kts
+index 3261d7a..4ed83c5 100644
+--- a/android/libass/build.gradle.kts
++++ b/android/libass/build.gradle.kts
+@@ -18,6 +18,10 @@ android {
+ 
+   defaultConfig {
+     minSdk = 21
++    // Phone build: arm64-v8a only, matching the app module.
++    ndk {
++      abiFilters += listOf("arm64-v8a")
++    }
+     consumerProguardFiles("consumer-rules.pro")
+     externalNativeBuild {
+       cmake {
+diff --git a/lib/data/app_settings.dart b/lib/data/app_settings.dart
+index 08c046c..663783c 100644
+--- a/lib/data/app_settings.dart
++++ b/lib/data/app_settings.dart
+@@ -302,8 +302,14 @@ class AppSettings {
+   // The picture's shape on this screen: 'fit', 'fill' or 'stretch' (screens/player/picture_shape.dart).
+   static final pictureShape = Setting<String>('device.shape', 'fit');
+   // A phone or tablet: the player turns the screen sideways as it opens (off: it goes the way
+-  // the device is held)
++  // the device is held). Kept for older builds; [playerOrientation] is what the player reads.
+   static final playSideways = Setting<bool>('device.playSideways', true);
++
++  /// A phone or tablet: how the player holds the screen (Settings > Appearance > Player >
++  /// Video orientation). 'auto' follows how the phone is held, like YouTube: portrait shows
++  /// the video on top with the episodes below it, landscape is full screen. 'portrait' locks
++  /// it upright, 'landscape' locks it sideways.
++  static final playerOrientation = Setting<String>('device.playerOrientation', 'auto');
+   // A phone, tablet or Mac: a playing video goes on in a small window when you leave it (a
+   // phone's home screen; a Mac's window covered, minimised or hidden). Off: it stays in the
+   // app. Read by Pip (mpv/extras/pip.dart).
+@@ -399,7 +405,7 @@ class AppSettings {
+         subtitleLanguage, autoSyncSubtitles, subtitleSyncAi, subtitleSyncMemory, subtitleSize, subtitleColor,
+         subtitleBackground, subtitleFont, subtitleBold, subtitleItalic, subtitleBackColor, subtitleOutline, subtitleOutlineColor,
+         subtitleShadow, subtitleShadowColor, subtitleBlur, subtitleSpacing, subtitleTop, subtitleLift, subtitleOnPicture, subtitleAss,
+-        audioDelayMs, audioPassthrough, audioChannels, hdrOutput, matchRefreshRate, playerEngine, mpvHandOver, tvConverter, videoDecoding, leanMotion, frameTiming, renderer, pictureShape, playSideways, autoPip, preferExternalPlayer, externalPlayerName, volumeLevelling,
++        audioDelayMs, audioPassthrough, audioChannels, hdrOutput, matchRefreshRate, playerEngine, mpvHandOver, tvConverter, videoDecoding, leanMotion, frameTiming, renderer, pictureShape, playSideways, playerOrientation, autoPip, preferExternalPlayer, externalPlayerName, volumeLevelling,
+         upscaler, ambientLight, partyLibrary, musicAutoplay, debridProvider, debridOn, syncDebridKeys, addonsAutoUpdate, updateAuto, updateSkipped, addonsRefreshed,
+         hideSpoilers, hideCopyAndDownload, disableTorrentDebrid, disableLiveTvSources,
+         torrentMemory, torrentPreload, torrentConnections, torrentUpload, torrentTrackers, publicTrackers, myListGrid, myListSort, partyMembers, partySounds, partyMuted, animeAdult, animeAudio,
+diff --git a/lib/screens/live_tv/live_tv_player_page.dart b/lib/screens/live_tv/live_tv_player_page.dart
+index 9315417..17a2440 100644
+--- a/lib/screens/live_tv/live_tv_player_page.dart
++++ b/lib/screens/live_tv/live_tv_player_page.dart
+@@ -172,8 +172,12 @@ class _LiveTvPlayerPageState extends State<LiveTvPlayerPage> with WidgetsBinding
+   void initState() {
+     super.initState();
+     WidgetsBinding.instance.addObserver(this);
+-    // Settings > Appearance, on a phone or tablet: sideways from the start (off: as it's held)
+-    if (_turnable && AppSettings.playSideways.value) {
++    // Settings > Appearance > Player > Video orientation, on a phone or tablet: Portrait or
++    // Landscape locks it that way from the start; Auto follows how the phone is held.
++    if (_turnable && AppSettings.playerOrientation.value == 'portrait') {
++      _turned = true;
++      unawaited(SystemChrome.setPreferredOrientations(const [DeviceOrientation.portraitUp]));
++    } else if (_turnable && AppSettings.playerOrientation.value == 'landscape') {
+       _turned = true;
+       unawaited(SystemChrome.setPreferredOrientations(const [DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight]));
+     }
+diff --git a/lib/screens/player/player_episodes.dart b/lib/screens/player/player_episodes.dart
+index a2a277c..887c16a 100644
+--- a/lib/screens/player/player_episodes.dart
++++ b/lib/screens/player/player_episodes.dart
+@@ -123,14 +123,17 @@ class AnimeEpisodeStore extends EpisodeStore {
+ 
+ // ───────────────────────── Episodes panel ─────────────────────────
+ 
+-/// Right-hand season and episode picker, in the same rail style as subtitle sync.
++/// Right-hand season and episode picker, in the same rail style as subtitle sync. Inline, it
++/// is the list that stays below the video in portrait, like YouTube: no close button, and it
++/// fills the room under the picture instead of sliding over it.
+ class EpisodesPanel extends StatefulWidget {
+-  const EpisodesPanel({super.key, required this.store, required this.current, required this.onPick, required this.onClose, this.onPrevious});
++  const EpisodesPanel({super.key, required this.store, required this.current, required this.onPick, required this.onClose, this.onPrevious, this.inline = false});
+   final EpisodeStore store;
+   final PlayerEpisode current;
+   final ValueChanged<EpisodeInfo> onPick;
+   final VoidCallback onClose;
+   final VoidCallback? onPrevious;
++  final bool inline;
+ 
+   @override
+   State<EpisodesPanel> createState() => _EpisodesPanelState();
+@@ -347,7 +350,12 @@ class _EpisodesPanelState extends State<EpisodesPanel> {
+           behavior: HitTestBehavior.opaque,
+           onTap: () {},
+           child: Padding(
+-            padding: EdgeInsets.fromLTRB(full ? 14 + safe.left : (short ? 30 : (compact ? 40 : 56)), top + (short ? 8 : (compact ? 12 : 20)), (compact ? 12 : 22) + safe.right, 0),
++            padding: EdgeInsets.fromLTRB(
++              full ? 14 + safe.left : (short ? 30 : (compact ? 40 : 56)),
++              widget.inline ? 12 : top + (short ? 8 : (compact ? 12 : 20)),
++              (compact ? 12 : 22) + safe.right,
++              0,
++            ),
+             child: Column(
+               crossAxisAlignment: CrossAxisAlignment.stretch,
+               children: [
+@@ -361,7 +369,7 @@ class _EpisodesPanelState extends State<EpisodesPanel> {
+                         Expanded(child: _seasons(34, title: true)),
+                         const SizedBox(width: 8),
+                         if (widget.onPrevious != null) ...[_prev(36), const SizedBox(width: 6)],
+-                        _close(36),
++                        if (!widget.inline) _close(36),
+                       ],
+                     ),
+                   )
+@@ -384,7 +392,7 @@ class _EpisodesPanelState extends State<EpisodesPanel> {
+                         ),
+                       ),
+                       if (widget.onPrevious != null) ...[_prev(38), const SizedBox(width: 8)],
+-                      _close(38),
++                      if (!widget.inline) _close(38),
+                     ],
+                   ),
+                   SizedBox(height: compact ? 10 : 16),
+@@ -427,8 +435,10 @@ class _EpisodesPanelState extends State<EpisodesPanel> {
+                         child: ValueListenableBuilder<List<WatchEntry>>(
+                           valueListenable: WatchProgress.entries,
+                           builder: (context, _, _) => _EpisodeList(
+-                            // (a new list, at its place, for another season or episode)
+-                            key: ValueKey(k),
++                            // (a new list, at its place, for another season or episode; inline
++                            // below the video it keeps its scroll place when an episode is
++                            // picked, like YouTube, and only a new season starts it again)
++                            key: ValueKey(widget.inline ? 'inline/$_season' : k),
+                             padding: EdgeInsets.only(top: short ? 4 : 6, bottom: (short ? 14 : 30) + safe.bottom),
+                             extent: extent,
+                             count: eps.length,
+@@ -444,7 +454,9 @@ class _EpisodesPanelState extends State<EpisodesPanel> {
+                                 compact: compact,
+                                 short: short,
+                                 playing: playing,
+-                                start: identical(e, start),
++                                // inline, the list is always there: it must not take focus
++                                // from the player's controls when it first shows
++                                start: !widget.inline && identical(e, start),
+                                 onTap: () => widget.onPick(e),
+                                 seen: _seen(e),
+                                 onMark: e.upcoming ? null : () => _mark(e),
+@@ -572,9 +584,15 @@ class _EpisodeRow extends StatelessWidget {
+   Widget build(BuildContext context) {
+     final e = episode;
+     final w = short ? 100.0 : (compact ? 116.0 : 148.0);
++    String two(int n) => n.toString().padLeft(2, '0');
+     final meta = [
+       'Episode ${e.number}',
+-      if (e.upcoming && e.aired != null) 'Out ${e.aired!.day}/${e.aired!.month}/${e.aired!.year}' else if (e.runtime != null) '${e.runtime} min',
++      // the air date under the title, as in the portrait list the user asked for
++      if (e.upcoming && e.aired != null)
++        'Out ${e.aired!.day}/${e.aired!.month}/${e.aired!.year}'
++      else if (e.aired != null)
++        '${e.aired!.year}-${two(e.aired!.month)}-${two(e.aired!.day)}',
++      if (e.runtime != null && !e.upcoming) '${e.runtime} min',
+     ].join('  ·  ');
+     return Opacity(
+       opacity: onTap == null && !playing ? .45 : 1,
+@@ -629,6 +647,16 @@ class _EpisodeRow extends StatelessWidget {
+                             child: Center(child: playing ? const LiveBars(color: Colors.white, height: 19) : const Icon(Icons.play_arrow_rounded, size: 30, color: Colors.white)),
+                           ),
+                         ),
++                        // E1, E2… on the picture, as in the portrait list the user asked for
++                        Positioned(
++                          top: 6,
++                          left: 6,
++                          child: Container(
++                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
++                            decoration: BoxDecoration(color: Colors.black.withValues(alpha: .65), borderRadius: BorderRadius.circular(6)),
++                            child: Text('E${e.number}', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Colors.white)),
++                          ),
++                        ),
+                       ],
+                     ),
+                   ),
+diff --git a/lib/screens/player/player_page.dart b/lib/screens/player/player_page.dart
+index bad0a4b..db056cd 100644
+--- a/lib/screens/player/player_page.dart
++++ b/lib/screens/player/player_page.dart
+@@ -695,6 +695,10 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+ 
+   /// The phone was turned from the player: it is let go of when the player closes, or shrinks.
+   bool _turned = false;
++
++  /// Portrait on a phone with episodes to list: the video sits on top and the episodes stay
++  /// below it, like YouTube. Set on every build; gestures over the list are the list's own.
++  bool _portraitList = false;
+   int? _sleepMinutes; // null: off; -1: at the end of this episode
+   DateTime? _sleepAt;
+   Timer? _sleepTimer;
+@@ -1943,13 +1947,22 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+     _poke();
+   }
+ 
+-  /// Settings > Appearance, on a phone or tablet: the player opens sideways (and stays so until
+-  /// you turn it with the button, shrink it to the small window or leave). Off: it goes the way
+-  /// the device is held. Not for a player in a watch party's room until it fills the window.
++  /// Settings > Appearance > Player > Video orientation, on a phone or tablet: Portrait locks
++  /// the player upright, Landscape locks it sideways, Auto asks nothing of the phone and
++  /// follows how it is held (portrait: video on top, episodes below; landscape: full screen).
++  /// Not for a player in a watch party's room until it fills the window.
+   void _openSideways() {
+-    if (!_turnable || widget.mini || (widget.embedded && !widget.expanded) || !AppSettings.playSideways.value) return;
+-    _turned = true;
+-    unawaited(SystemChrome.setPreferredOrientations(const [DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight]));
++    if (!_turnable || widget.mini || (widget.embedded && !widget.expanded)) return;
++    switch (AppSettings.playerOrientation.value) {
++      case 'portrait':
++        _turned = true;
++        unawaited(SystemChrome.setPreferredOrientations(const [DeviceOrientation.portraitUp]));
++      case 'landscape':
++        _turned = true;
++        unawaited(SystemChrome.setPreferredOrientations(const [DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight]));
++      default:
++        _turned = false;
++    }
+   }
+ 
+   /// The phone follows its own rotation setting again.
+@@ -5540,7 +5553,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+   }
+ 
+   void _toggleEpisodes() {
+-    if (_store == null) return;
++    // portrait with the list already below the video: there is no panel to open over it
++    if (_store == null || _portraitList) return;
+     setState(() {
+       _panel = false;
+       _sync = false;
+@@ -5787,7 +5801,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+     });
+   }
+ 
+-  bool get _canSwipe => _touch && !_locked && !_panel && !_sync && !_episodes && (!widget.embedded || widget.expanded);
++  bool get _canSwipe => _touch && !_locked && !_panel && !_sync && !_episodes && !_portraitList && (!widget.embedded || widget.expanded);
+ 
+   void _swipeStart(DragStartDetails d, double width) {
+     _dragBrightness = d.localPosition.dx < width / 2;
+@@ -6347,9 +6361,19 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+     final top = _fullscreen || (widget.embedded && (!widget.expanded || isDesktopNative)) ? 0.0 : Layout.windowChrome(context);
+     final bottomInset = MediaQuery.paddingOf(context).bottom;
+     final side = phone ? 16.0 : 32.0;
+-    // the rail and the dock; and with what's playing above them
+-    final showInfo = !widget.embedded || widget.expanded;
+-    final dockH = (phone ? 112.0 : 118.0) + bottomInset;
++    // Portrait on a phone, with episodes to list: YouTube's shape. The video is pinned to the
++    // top at 16:9 and the episode list stays below it, scrolling while the video plays.
++    // Landscape (and everything else) is the full-screen player as before.
++    final youtubePortrait = phone && size.height > size.width && !widget.mini && !widget.embedded && _store != null && _ep != null;
++    _portraitList = youtubePortrait;
++    final videoH = youtubePortrait ? size.width * 9 / 16 : size.height;
++    final belowH = youtubePortrait ? size.height - videoH : 0.0;
++    final controlBottom = youtubePortrait ? belowH : bottomInset;
++    final videoCenter = Alignment(0, youtubePortrait && size.height > 0 ? videoH / size.height - 1 : 0);
++    // the rail and the dock; and with what's playing above them (in portrait the list below
++    // the video already says what is playing, so the dock keeps the video's room)
++    final showInfo = (!widget.embedded || widget.expanded) && !youtubePortrait;
++    final dockH = (phone ? 112.0 : 118.0) + (youtubePortrait ? 0 : bottomInset);
+     final barH = dockH + (showInfo ? (phone ? 96.0 : 124.0) : 0);
+     // (a TV's menu takes the whole screen: the dock steps aside, as for the episodes)
+     _panelOverDock = _panel && (size.height < 520 || tvMenus);
+@@ -6466,31 +6490,44 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+               onVerticalDragStart: _canSwipe ? (d) => _swipeStart(d, size.width) : null,
+               onVerticalDragUpdate: _canSwipe ? (d) => _swipeUpdate(d, size.height) : null,
+               onVerticalDragEnd: _canSwipe ? (_) => _swipeEnd() : null,
+-              onTapUp: (d) => _pictureTap(d.localPosition.dx, size.width),
++              // in portrait the taps below the video belong to the episode list, not the picture
++              onTapUp: (d) {
++                if (!youtubePortrait || d.localPosition.dy <= videoH) _pictureTap(d.localPosition.dx, size.width);
++              },
+               onLongPressStart: _touch && _canSwipe ? (_) => _holdStart() : null,
+               onLongPressEnd: _touch ? (_) => _holdEnd() : null,
+               onLongPressCancel: _touch ? _holdEnd : null,
+               child: Stack(children: [
+                 // The player: mpv renders into a native surface behind Flutter; VyseVideo
+                 // clears the pixels here so it shows through whatever the page paints below.
+-                Positioned.fill(child: pz.VyseVideo(key: _videoKey, player: _player)),
++                // In portrait that box is only the top of the screen, above the episode list.
++                Positioned(top: 0, left: 0, right: 0, height: videoH, child: pz.VyseVideo(key: _videoKey, player: _player)),
+                 // (Media3 and a TV's player can't change the picture: dimmer is a shade over it)
+                 if (_notMpv && _pictureBrightness < 100)
+-                  Positioned.fill(child: IgnorePointer(child: ColoredBox(color: Colors.black.withValues(alpha: (100 - _pictureBrightness) / 100)))),
+-                if (_veil) const Positioned.fill(child: ColoredBox(color: Colors.black)),
++                  Positioned(
++                    top: 0,
++                    left: 0,
++                    right: 0,
++                    height: videoH,
++                    child: IgnorePointer(child: ColoredBox(color: Colors.black.withValues(alpha: (100 - _pictureBrightness) / 100))),
++                  ),
++                if (_veil) Positioned(top: 0, left: 0, right: 0, height: videoH, child: const ColoredBox(color: Colors.black)),
+                 if (!_started)
+-                  Positioned.fill(child: RepaintBoundary(child: _Backdrop(media: widget.media))),
++                  Positioned(top: 0, left: 0, right: 0, height: videoH, child: RepaintBoundary(child: _Backdrop(media: widget.media))),
+                 // on a phone the middle button turns into the spinner while the controls are up
+                 if (_loadingSources || (_buffering && (!phone || !_chromeUp)))
+-                  Center(child: RepaintBoundary(child: _Spinner(note: _error ?? _note ?? _loadNote ?? (_torrent != null ? _torrentNote : _searchNote))))
++                  Align(
++                    alignment: videoCenter,
++                    child: RepaintBoundary(child: _Spinner(note: _error ?? _note ?? _loadNote ?? (_torrent != null ? _torrentNote : _searchNote))),
++                  )
+                 // the player gave the video up: why, where the spinner was
+                 else if (_failureNow case final f? when !(phone && _chromeUp))
+-                  Center(child: RepaintBoundary(child: PlaybackProblem(title: f.title, why: f.why, hint: f.hint))),
++                  Align(alignment: videoCenter, child: RepaintBoundary(child: PlaybackProblem(title: f.title, why: f.why, hint: f.hint))),
+                 // a phone or a tablet: what taps on a side skipped, and 2x while held
+                 if (_tapSkip != 0)
+                   Positioned(
+                     top: 0,
+-                    bottom: 0,
++                    height: videoH,
+                     left: _tapSkip < 0 ? side + 24 : null,
+                     right: _tapSkip > 0 ? side + 24 : null,
+                     child: Center(child: _SkipBadge(forward: _tapSkip > 0, seconds: _tapSkips * AppSettings.seekSeconds.value)),
+@@ -6512,16 +6549,19 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+                 _fade(
+                   Align(
+                     alignment: Alignment.bottomCenter,
+-                    child: SizedBox(
+-                      height: barH + 120,
+-                      width: double.infinity,
+-                      child: const DecoratedBox(
+-                        decoration: BoxDecoration(
+-                          gradient: LinearGradient(
+-                            begin: Alignment.bottomCenter,
+-                            end: Alignment.topCenter,
+-                            colors: [Color(0xE6000000), Color(0xA6000000), Color(0x00000000)],
+-                            stops: [0, .5, 1],
++                    child: Padding(
++                      padding: EdgeInsets.only(bottom: belowH),
++                      child: SizedBox(
++                        height: barH + 120,
++                        width: double.infinity,
++                        child: const DecoratedBox(
++                          decoration: BoxDecoration(
++                            gradient: LinearGradient(
++                              begin: Alignment.bottomCenter,
++                              end: Alignment.topCenter,
++                              colors: [Color(0xE6000000), Color(0xA6000000), Color(0x00000000)],
++                              stops: [0, .5, 1],
++                            ),
+                           ),
+                         ),
+                       ),
+@@ -6546,7 +6586,11 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+                 // hands a subtitle file's lines over as text: drawn here, where Settings puts
+                 // them, and they stay there when the controls show.
+                 if (!_mpvSubtitles)
+-                  Positioned.fill(
++                  Positioned(
++                    top: 0,
++                    left: 0,
++                    right: 0,
++                    height: videoH,
+                     child: CaptionOverlay(
+                       lines: _player.subText,
+                       initial: _player.currentSubText,
+@@ -6563,7 +6607,11 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+                 // other edge of the picture from where subtitles sit: never on top of a line of
+                 // the track's own. Nothing of the engine or the track is touched.
+                 if (_embeddedSid != null && _started)
+-                  Positioned.fill(
++                  Positioned(
++                    top: 0,
++                    left: 0,
++                    right: 0,
++                    height: videoH,
+                     child: IgnorePointer(
+                       child: ValueListenableBuilder<Duration>(
+                         valueListenable: _position,
+@@ -6575,6 +6623,27 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+                       ),
+                     ),
+                   ),
++                // Portrait, like YouTube: the episodes stay below the video and scroll there
++                // while it plays. Picking one plays it in the video on top. (Before the
++                // controls and menus in the stack, so those still open over it.)
++                if (youtubePortrait)
++                  Positioned(
++                    top: videoH,
++                    left: 0,
++                    right: 0,
++                    bottom: 0,
++                    child: ColoredBox(
++                      color: const Color(0xFF05070D),
++                      child: EpisodesPanel(
++                        store: _store!,
++                        current: _ep!,
++                        onPick: _goTo,
++                        onPrevious: _playPrevious,
++                        onClose: () {},
++                        inline: true,
++                      ),
++                    ),
++                  ),
+                 // Top: back, and the room's and the lock's buttons.
+                 _fade(
+                   Align(
+@@ -6597,7 +6666,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+                 ),
+                 if (phone && !_loadingSources)
+                   _fade(
+-                    Center(
++                    Align(
++                      alignment: videoCenter,
+                       child: _PhoneTransport(
+                         paused: !_playing,
+                         buffering: _buffering,
+@@ -6608,12 +6678,13 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+                       ),
+                     ),
+                   ),
+-                // Bottom: what's playing, the rail, the dock.
++                // Bottom of the video: what's playing, the rail, the dock. In portrait that is
++                // just above the episode list, not the bottom of the screen.
+                 _fade(
+                   Align(
+                     alignment: Alignment.bottomCenter,
+                     child: Padding(
+-                      padding: EdgeInsets.fromLTRB(side, 0, side, (phone ? 8 : 12) + bottomInset),
++                      padding: EdgeInsets.fromLTRB(side, 0, side, (phone ? 8 : 12) + controlBottom),
+                       child: Column(
+                         mainAxisSize: MainAxisSize.min,
+                         crossAxisAlignment: CrossAxisAlignment.start,
+@@ -6653,7 +6724,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+                                 onSpeed: () => _openPanel(_Tab.speed),
+                                 speedActive: _speed != 1.0,
+                                 onSettings: _openPanel,
+-                                onEpisodes: _store == null ? null : _toggleEpisodes,
++                                // portrait: the episodes are already below the video
++                                onEpisodes: _store == null || youtubePortrait ? null : _toggleEpisodes,
+                                 onNext: _store == null && widget.anime == null ? null : _playNext,
+                                 onPrevious: _store == null ? null : _playPrevious,
+                                 shapeLabel: _shape == PictureShape.fit ? null : _shape.label,
+@@ -6781,7 +6853,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+                     ),
+                   ),
+                 ),
+-                if (_store != null && _ep != null)
++                if (_store != null && _ep != null && !youtubePortrait)
+                   AnimatedPositioned(
+                     duration: const Duration(milliseconds: 340),
+                     curve: Curves.easeOutCubic,
+@@ -6841,7 +6913,9 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+                   duration: const Duration(milliseconds: 320),
+                   curve: Curves.easeOutCubic,
+                   right: side,
+-                  bottom: _chrome && !_locked ? dockH + 10 : 24 + bottomInset,
++                  bottom: youtubePortrait
++                      ? belowH + (_chrome && !_locked ? dockH + 10 : 24)
++                      : (_chrome && !_locked ? dockH + 10 : 24 + bottomInset),
+                   child: AnimatedSwitcher(
+                     duration: const Duration(milliseconds: 260),
+                     transitionBuilder: (child, a) => FadeTransition(
+@@ -6867,7 +6941,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+                   right: side,
+                   left: phone ? side : null,
+                   width: phone ? null : 440,
+-                  bottom: _chrome ? dockH + 10 : 24 + bottomInset,
++                  bottom: youtubePortrait ? belowH + (_chrome ? dockH + 10 : 24) : (_chrome ? dockH + 10 : 24 + bottomInset),
+                   child: AnimatedSwitcher(
+                     duration: const Duration(milliseconds: 320),
+                     transitionBuilder: (child, a) => FadeTransition(
+@@ -6902,7 +6976,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+                   Positioned(
+                     left: side,
+                     top: 0,
+-                    bottom: 0,
++                    height: videoH,
+                     child: Center(
+                       child: IgnorePointer(
+                         ignoring: !_lockHint,
+@@ -6916,7 +6990,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+                   ),
+                 if (_hud != null)
+                   Align(
+-                    alignment: const Alignment(0, -.55),
++                    alignment: Alignment(0, youtubePortrait ? -0.88 : -.55),
+                     child: IgnorePointer(child: _SwipeHud(brightness: _hud == 'brightness', value: _hudValue, maxVolume: volumeTopOf(_player))),
+                   ),
+                 // "Choose another source": the same sources list, over the video that keeps playing
+diff --git a/lib/screens/profile/profile_page.dart b/lib/screens/profile/profile_page.dart
+index 7e1d4fd..d902f93 100644
+--- a/lib/screens/profile/profile_page.dart
++++ b/lib/screens/profile/profile_page.dart
+@@ -2012,18 +2012,28 @@ class _HomeLookSection extends StatelessWidget {
+ /// A phone or tablet (not a TV, not a computer): where the screen can be turned.
+ bool get _handheld => (defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS) && !PlatformDetector.isTV();
+ 
+-/// Settings → Appearance, on a phone or tablet: the player opens sideways, or goes the way the
+-/// device is held.
++/// Settings → Appearance, on a phone or tablet: how the player holds the screen. Auto follows
++/// how the phone is held, like YouTube; Portrait and Landscape lock it that way.
+ class _SidewaysRow extends StatelessWidget {
+   const _SidewaysRow();
+ 
+   @override
+-  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
+-    valueListenable: AppSettings.playSideways,
+-    builder: (context, on, _) => _Row(
+-      title: 'Play videos sideways',
+-      subtitle: 'The player turns the screen sideways by itself. Off: it follows how you hold your phone',
+-      trailing: _Switch(value: on, onChanged: AppSettings.playSideways.set),
++  Widget build(BuildContext context) => _Row(
++    title: 'Video orientation',
++    subtitle:
++        'Auto follows how you hold your phone, like YouTube: portrait shows the video on top '
++        'with the episodes below it, landscape is full screen. Portrait or Landscape locks it that way',
++    below: SingleChildScrollView(
++      scrollDirection: Axis.horizontal,
++      child: _Segmented<String>(
++        setting: AppSettings.playerOrientation,
++        options: const ['auto', 'portrait', 'landscape'],
++        label: (v) => switch (v) {
++          'portrait' => 'Portrait',
++          'landscape' => 'Landscape',
++          _ => 'Auto',
++        },
++      ),
+     ),
+   );
+ }
+diff --git a/test/dpad/play_sideways_test.dart b/test/dpad/play_sideways_test.dart
+index b807b13..7a8b07a 100644
+--- a/test/dpad/play_sideways_test.dart
++++ b/test/dpad/play_sideways_test.dart
+@@ -1,6 +1,5 @@
+-// Play videos sideways (2026-11-23). The user: "add an option in the settings appearance for
+-// mobiles only: auto play horizontally, and when the user goes into player, automatically make
+-// it horizontal; if he turns it off, then just play it based on the phone's orientation".
++// Video orientation. Auto follows how the phone is held, like YouTube (portrait: video on
++// top, episodes below; landscape: full screen); Portrait and Landscape lock it that way.
+ //
+ // Booted as Android on a phone; the player's and Live TV's requests to turn the screen are what
+ // the page asks of the phone (SystemChrome), heard here. A TV and a computer don't offer it.
+@@ -28,7 +27,7 @@ void main() {
+   setUpAll(() => Bed.boot(as: TargetPlatform.android));
+   late FakeRoute route;
+   setUp(() {
+-    AppSettings.playSideways.set(true);
++    AppSettings.playerOrientation.set('auto');
+     // a made-up film source with one link that answers, so the player gets past "No sources"
+     debugFilmSources = [
+       FilmSource(id: 'first', name: 'First', note: '', scraper: (_) async => const [FoundStream(url: 'http://files.test/first.mkv', type: 'mkv')]),
+@@ -37,7 +36,7 @@ void main() {
+     Bed.http.route = (method, uri) => uri.host == 'files.test' ? const FakeReply(206, [0, 0, 0, 0], type: 'video/x-matroska') : route(method, uri);
+   });
+   tearDown(() {
+-    AppSettings.playSideways.set(true);
++    AppSettings.playerOrientation.set('auto');
+     debugFilmSources = null;
+     Bed.http.route = route;
+   });
+@@ -57,29 +56,31 @@ void main() {
+     addTearDown(() => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+   }
+ 
+-  Finder sidewaysRow() => find.text('Play videos sideways');
++  Finder sidewaysRow() => find.text('Video orientation');
+ 
+-  /// The switch on the row of [title].
+-  Finder switchOf(String title) => find.descendant(
+-    of: find.ancestor(of: find.text(title), matching: find.byWidgetPredicate((w) => w.runtimeType.toString() == '_Row')).first,
+-    matching: find.byWidgetPredicate((w) => w.runtimeType.toString() == '_Switch'),
+-  );
++  /// One option of the Video orientation row.
++  Finder optionOf(String label) => find.widgetWithText(Pressable, label);
+ 
+-  testWidgets('a phone: Settings > Appearance has Play videos sideways, on to start with; OK on its switch turns it off and on', (t) async {
++  testWidgets('a phone: Settings > Appearance has Video orientation, Auto to start with; Portrait and Landscape lock it', (t) async {
+     await openSettings(t, 'Appearance', part: 'Player');
+     expect(sidewaysRow(), findsOneWidget, reason: 'under Player, on a phone');
+-    expect(AppSettings.playSideways.value, isTrue, reason: 'on to start with');
++    expect(AppSettings.playerOrientation.value, 'auto', reason: 'Auto to start with');
+     await Bed.dpadMode(t);
+-    await Bed.focus(t, switchOf('Play videos sideways'));
++    await Bed.focus(t, optionOf('Portrait'));
+     expect(Bed.focusInView(), isTrue);
+     await Bed.ok(t);
+-    expect(AppSettings.playSideways.value, isFalse, reason: 'OK turns it off');
++    expect(AppSettings.playerOrientation.value, 'portrait', reason: 'OK picks Portrait');
++    await Bed.focus(t, optionOf('Landscape'));
+     await Bed.ok(t);
+-    expect(AppSettings.playSideways.value, isTrue, reason: 'and on again');
++    expect(AppSettings.playerOrientation.value, 'landscape', reason: 'and Landscape');
++    await Bed.focus(t, optionOf('Auto'));
++    await Bed.ok(t);
++    expect(AppSettings.playerOrientation.value, 'auto', reason: 'and back to Auto');
+     await Bed.picture(t, 'sideways/settings_phone');
+   }, variant: phone);
+ 
+-  testWidgets('on: the player opens sideways, the rotate button still turns it upright, and leaving lets go', (t) async {
++  testWidgets('landscape: the player opens sideways, the rotate button still turns it upright, and leaving lets go', (t) async {
++    AppSettings.playerOrientation.set('landscape');
+     listenForTurns(t);
+     await Bed.openPlayer(t);
+     expect(turns.first, landscape, reason: 'sideways as it opens, whatever the rotation lock says');
+@@ -94,8 +95,8 @@ void main() {
+     expect(turns.last, isEmpty, reason: 'out of the player the phone follows its own rotation setting again');
+   }, variant: phone);
+ 
+-  testWidgets('off: the player goes the way the phone is held, and asks nothing of it', (t) async {
+-    AppSettings.playSideways.set(false);
++  testWidgets('auto: the player goes the way the phone is held, and asks nothing of it', (t) async {
++    AppSettings.playerOrientation.set('auto');
+     listenForTurns(t);
+     await Bed.openPlayer(t);
+     expect(turns, isEmpty, reason: 'nothing turned: it follows the phone');
+@@ -104,7 +105,17 @@ void main() {
+     expect(turns, isEmpty);
+   }, variant: phone);
+ 
+-  testWidgets('a live channel opens sideways too, and is let go on leaving; off, it follows the phone', (t) async {
++  testWidgets('portrait: the player opens upright, and leaving lets go', (t) async {
++    AppSettings.playerOrientation.set('portrait');
++    listenForTurns(t);
++    await Bed.openPlayer(t);
++    expect(turns.first, ['portraitUp'], reason: 'upright as it opens, whatever the rotation lock says');
++    await Bed.closePlayer(t);
++    expect(turns.last, isEmpty, reason: 'out of the player the phone follows its own rotation setting again');
++  }, variant: phone);
++
++  testWidgets('a live channel opens sideways too, and is let go on leaving; auto, it follows the phone', (t) async {
++    AppSettings.playerOrientation.set('landscape');
+     listenForTurns(t);
+     TvDetectionService.debugReset();
+     await t.runAsync(() => TvDetectionService.getInstance(forceTv: false));
+@@ -130,11 +141,11 @@ void main() {
+     await leave();
+     expect(turns.last, isEmpty, reason: 'the phone follows its own setting again');
+ 
+-    AppSettings.playSideways.set(false);
++    AppSettings.playerOrientation.set('auto');
+     turns.clear();
+     await watch();
+     await leave();
+-    expect(turns, isEmpty, reason: 'off: nothing turned');
++    expect(turns, isEmpty, reason: 'auto: nothing turned');
+   }, variant: phone);
+ 
+   /// Settings > Appearance, and its Player part where this device has one.
+@@ -144,7 +155,7 @@ void main() {
+     if (part.evaluate().isNotEmpty) await pressOn(t, part.first);
+   }
+ 
+-  testWidgets('a TV and a computer have no such switch', (t) async {
++  testWidgets('a TV and a computer have no such setting', (t) async {
+     TvDetectionService.debugReset();
+     await t.runAsync(() => TvDetectionService.getInstance(forceTv: true));
+     addTearDown(TvDetectionService.debugReset);
+diff --git a/test/dpad/t4_journeys_tv11_test.dart b/test/dpad/t4_journeys_tv11_test.dart
+index 1111d43..2977b07 100644
+--- a/test/dpad/t4_journeys_tv11_test.dart
++++ b/test/dpad/t4_journeys_tv11_test.dart
+@@ -169,8 +169,8 @@ void main() {
+ 
+   testWidgets('a live channel on a phone: Turn sideways turns the screen, whatever the rotation lock says, and it is let go on leaving', (t) async {
+     // (the button by itself: opening sideways is play_sideways_test.dart's)
+-    AppSettings.playSideways.set(false);
+-    addTearDown(() => AppSettings.playSideways.set(true));
++    AppSettings.playerOrientation.set('auto');
++    addTearDown(() => AppSettings.playerOrientation.set('auto'));
+     final turns = <Object?>[];
+     final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+     messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
