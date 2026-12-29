@@ -474,8 +474,31 @@ index 39b489c..659188f 100644
 +    val rest = t.drop(base.length)
 +    return rest.isEmpty() || !rest.first().isLetterOrDigit()
 +}
+diff --git a/app/src/main/java/com/fuwanime/ui/detail/TrailerDialog.kt b/app/src/main/java/com/fuwanime/ui/detail/TrailerDialog.kt
+index 51fd008..4704f6e 100644
+--- a/app/src/main/java/com/fuwanime/ui/detail/TrailerDialog.kt
++++ b/app/src/main/java/com/fuwanime/ui/detail/TrailerDialog.kt
+@@ -64,11 +64,17 @@ fun InlineTrailerPlayer(
+     fallbackThumbnail: String,
+     trailerUrl: String,
+     modifier: Modifier = Modifier,
++    embedOnly: Boolean = false,
+ ) {
+     // Ladder: watch pages first (YouTube's own site may play where embeds are refused with
+     // 152-4), then the wrapper embed. A watchdog advances on silent failures; the embed
+     // strategies additionally report onError through the bridge.
+-    val attempts = remember(trailerUrl) { trailerAttempts(trailerUrl) }
++    // embedOnly (detail-page card): video only filling its area — never a YouTube watch page
++    // with its header, search and title around the video.
++    val attempts = remember(trailerUrl, embedOnly) {
++        val all = trailerAttempts(trailerUrl)
++        if (embedOnly) all.filter { it.html != null }.ifEmpty { all.filter { it.url.contains("/embed/") } } else all
++    }
+     var strategy by remember(trailerUrl) { mutableIntStateOf(0) }
+     var embedError by remember(trailerUrl) { mutableStateOf(attempts.isEmpty()) }
+     androidx.compose.runtime.LaunchedEffect(attempts, strategy) {
 diff --git a/app/src/main/java/com/fuwanime/ui/detail/TrailerPlayerScreen.kt b/app/src/main/java/com/fuwanime/ui/detail/TrailerPlayerScreen.kt
-index 5227d70..d088cfd 100644
+index 5227d70..1bda7d8 100644
 --- a/app/src/main/java/com/fuwanime/ui/detail/TrailerPlayerScreen.kt
 +++ b/app/src/main/java/com/fuwanime/ui/detail/TrailerPlayerScreen.kt
 @@ -2,6 +2,15 @@ package com.fuwanime.ui.detail
@@ -512,7 +535,7 @@ index 5227d70..d088cfd 100644
          factory = { ctx ->
              PlayerView(ctx).apply {
                  this.player = player
-@@ -183,3 +192,93 @@ private fun TrailerExoPlayer(streams: TrailerStreams, onConfirmed: () -> Unit, o
+@@ -183,3 +192,94 @@ private fun TrailerExoPlayer(streams: TrailerStreams, onConfirmed: () -> Unit, o
          update = { it.player = player },
      )
  }
@@ -577,6 +600,7 @@ index 5227d70..d088cfd 100644
 +                    fallbackThumbnail = fallbackThumbnail,
 +                    trailerUrl = url,
 +                    modifier = Modifier.matchParentSize(),
++                    embedOnly = true,
 +                )
 +            }
 +        } else {
