@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index 4bb020a..97f8554 100644
+index 4bb020a..2550533 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -54,7 +54,7 @@ android {
@@ -7,7 +7,7 @@ index 4bb020a..97f8554 100644
      // F-Droid & CI pass VERSION_CODE/VERSION_NAME as env vars. Fallback to fixed
      // values when not set (deterministic, not epoch minutes).
 -    versionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 43006000
-+    versionCode = maxOf(System.getenv("VERSION_CODE")?.toIntOrNull() ?: 43006000, 18)
++    versionCode = maxOf(System.getenv("VERSION_CODE")?.toIntOrNull() ?: 43006000, 19)
      versionName = System.getenv("VERSION_NAME") ?: "3.6.0"
      // Instrumented tests exercise the real Comix OCR/translation pipeline on an emulator.
      testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -2149,7 +2149,7 @@ index bf4471c..a54cdea 100644
 +    <string name="detail_season_episodes_unknown">عدد حلقات هذا الموسم غير معروف بعد.</string>
  </resources>
 diff --git a/app/src/main/res/values-en/strings_watch.xml b/app/src/main/res/values-en/strings_watch.xml
-index 23cf02f..655f50d 100644
+index 23cf02f..7adb8ee 100644
 --- a/app/src/main/res/values-en/strings_watch.xml
 +++ b/app/src/main/res/values-en/strings_watch.xml
 @@ -7,6 +7,9 @@
@@ -2168,10 +2168,10 @@ index 23cf02f..655f50d 100644
      </plurals>
 +    <string name="detail_related_not_in_source">This title was not found in the source saved in the app.</string>
 +    <string name="trailer_open_external">Open the trailer outside the app</string>
-+    <string name="detail_season_episodes_unknown">This season's episode count is not known yet.</string>
++    <string name="detail_season_episodes_unknown">This season\'s episode count is not known yet.</string>
  </resources>
 diff --git a/app/src/main/res/values/strings_watch.xml b/app/src/main/res/values/strings_watch.xml
-index 23cf02f..655f50d 100644
+index 23cf02f..7adb8ee 100644
 --- a/app/src/main/res/values/strings_watch.xml
 +++ b/app/src/main/res/values/strings_watch.xml
 @@ -7,6 +7,9 @@
@@ -2190,5 +2190,5 @@ index 23cf02f..655f50d 100644
      </plurals>
 +    <string name="detail_related_not_in_source">This title was not found in the source saved in the app.</string>
 +    <string name="trailer_open_external">Open the trailer outside the app</string>
-+    <string name="detail_season_episodes_unknown">This season's episode count is not known yet.</string>
++    <string name="detail_season_episodes_unknown">This season\'s episode count is not known yet.</string>
  </resources>
