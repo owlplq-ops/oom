@@ -1,18 +1,16 @@
 diff --git a/app/src/main/java/com/fuwanime/ui/detail/DetailScreen.kt b/app/src/main/java/com/fuwanime/ui/detail/DetailScreen.kt
-index e5cbdd4..7d6fe39 100644
+index e5cbdd4..c241dac 100644
 --- a/app/src/main/java/com/fuwanime/ui/detail/DetailScreen.kt
 +++ b/app/src/main/java/com/fuwanime/ui/detail/DetailScreen.kt
-@@ -113,6 +113,9 @@ import androidx.compose.runtime.LaunchedEffect
+@@ -113,6 +113,7 @@ import androidx.compose.runtime.LaunchedEffect
  import androidx.compose.runtime.derivedStateOf
  import androidx.compose.runtime.getValue
  import androidx.compose.runtime.mutableStateOf
 +import androidx.compose.runtime.mutableIntStateOf
-+import androidx.compose.material3.SecondaryTabRow
-+import androidx.compose.material3.Tab
  import androidx.compose.runtime.produceState
  import androidx.compose.runtime.remember
  import androidx.compose.runtime.saveable.rememberSaveable
-@@ -177,7 +180,6 @@ import com.fuwanime.ui.components.ErrorState
+@@ -177,7 +178,6 @@ import com.fuwanime.ui.components.ErrorState
  import com.fuwanime.ui.components.AddToListDialog
  import com.fuwanime.ui.components.PersonalRatingNoteCard
  import com.fuwanime.ui.components.NetImage
@@ -20,7 +18,7 @@ index e5cbdd4..7d6fe39 100644
  import com.fuwanime.ui.components.SectionHeader
  import com.fuwanime.ui.components.SkeletonBox
  import com.fuwanime.ui.components.fadeToBackground
-@@ -266,6 +268,16 @@ private fun DetailScreen(
+@@ -266,6 +266,16 @@ private fun DetailScreen(
      var collectionDialog by rememberSaveable { mutableStateOf(false) }
      var notificationDialog by rememberSaveable { mutableStateOf(false) }
      var addToListDialog by rememberSaveable { mutableStateOf(false) }
@@ -37,47 +35,90 @@ index e5cbdd4..7d6fe39 100644
      val lists by vm.lists.collectAsStateWithLifecycle()
      val listMemberships by vm.listMemberships.collectAsStateWithLifecycle()
      val resume = remember(progress) { progress.values.maxByOrNull { it.updatedAt } }
-@@ -479,7 +491,38 @@ private fun DetailScreen(
+@@ -479,7 +489,53 @@ private fun DetailScreen(
                  }
              }
  
 -            if (anime != null) {
 +            if (anime != null && !twoPane) {
 +                item(key = "detail-tabs") {
-+                    SecondaryTabRow(
-+                        selectedTabIndex = selectedTab,
-+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-+                        divider = {},
-+                        modifier = Modifier.padding(top = 4.dp),
++                    // Plain row, not a TabRow: no subcomposition or animated indicator inside the
++                    // lazy list, so switching tabs only swaps plain items.
++                    Row(
++                        Modifier
++                            .fillMaxWidth()
++                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
++                            .padding(top = 4.dp),
 +                    ) {
 +                        listOf(
 +                            stringResource(R.string.detail_tab_home),
 +                            stringResource(R.string.watch_episodes_title),
 +                            stringResource(R.string.detail_tab_related),
 +                        ).forEachIndexed { index, label ->
-+                            Tab(
-+                                selected = selectedTab == index,
-+                                onClick = { selectedTab = index },
-+                                selectedContentColor = MaterialTheme.colorScheme.primary,
-+                                unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-+                                text = {
-+                                    Text(
-+                                        label,
-+                                        style = MaterialTheme.typography.titleSmall,
-+                                        fontWeight = if (selectedTab == index) FontWeight.Bold else FontWeight.Normal,
-+                                    )
-+                                },
-+                            )
++                            val selected = selectedTab == index
++                            Column(
++                                Modifier
++                                    .weight(1f)
++                                    .clickable { selectedTab = index }
++                                    .padding(top = 12.dp),
++                                horizontalAlignment = Alignment.CenterHorizontally,
++                            ) {
++                                Text(
++                                    label,
++                                    style = MaterialTheme.typography.titleSmall,
++                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
++                                    color = if (selected) MaterialTheme.colorScheme.primary
++                                    else MaterialTheme.colorScheme.onSurfaceVariant,
++                                    maxLines = 1,
++                                )
++                                Spacer(Modifier.height(10.dp))
++                                Box(
++                                    Modifier
++                                        .fillMaxWidth()
++                                        .height(3.dp)
++                                        .background(
++                                            if (selected) MaterialTheme.colorScheme.primary
++                                            else Color.Transparent,
++                                        ),
++                                )
++                            }
 +                        }
 +                    }
 +                }
 +            }
-+
 +            if (anime != null && showHome) {
                  if (anime.genres.isNotEmpty()) {
                      item(key = "genres") {
                          var genresExpanded by rememberSaveable(anime.id) { mutableStateOf(false) }
-@@ -525,18 +568,11 @@ private fun DetailScreen(
+@@ -488,7 +544,7 @@ private fun DetailScreen(
+                         LazyRow(
+                             contentPadding = PaddingValues(horizontal = 20.dp),
+                             horizontalArrangement = Arrangement.spacedBy(8.dp),
+-                            modifier = Modifier.navEnter(160),
++                            modifier = Modifier,
+                         ) {
+                             items(shownGenres, key = { it }) { g ->
+                                 com.fuwanime.ui.components.FuwaChip(label = g, selected = false, onClick = { onGenre(g) })
+@@ -510,33 +566,26 @@ private fun DetailScreen(
+                             if (!pinned && notificationAccess(context) == NotificationAccess.PERMISSION_MISSING && Build.VERSION.SDK_INT >= 33) {
+                                 askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+                             } else vm.togglePin(context)
+-                        }, Modifier.navEnter(170).padding(start = 20.dp, end = 20.dp, top = 12.dp))
++                        }, Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp))
+                     }
+                 }
+-                item(key = "synopsis") { Box(Modifier.navEnter(180)) { Synopsis(anime.synopsis) } }
+-                item(key = "info") { Box(Modifier.navEnter(200)) { InfoGrid(anime, state.meta) } }
++                item(key = "synopsis") { Synopsis(anime.synopsis) }
++                item(key = "info") { InfoGrid(anime, state.meta) }
+                 item(key = "personal") {
+                     PersonalRatingNoteCard(
+                         rating = preference?.personalRating ?: 0,
+                         note = preference?.personalNote.orEmpty(),
+                         onSave = vm::setPersonal,
+-                        modifier = Modifier.navEnter(210).padding(start = 20.dp, end = 20.dp, top = 12.dp),
++                        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp),
+                     )
                  }
                  state.meta?.takeIf { it.trailerUrl.isNotBlank() }?.let { meta ->
                      item(key = "trailer") {
@@ -99,7 +140,7 @@ index e5cbdd4..7d6fe39 100644
                              modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp),
                          )
                      }
-@@ -558,44 +594,79 @@ private fun DetailScreen(
+@@ -558,46 +607,81 @@ private fun DetailScreen(
                  if (state.meta != null) {
                      item(key = "anilist") { AniListFooter(onUnlink = vm::unlinkMeta) }
                  }
@@ -203,9 +244,21 @@ index e5cbdd4..7d6fe39 100644
 +                }
 +            }
              item(key = "epHeader") {
-                 Box(Modifier.navEnter(220)) { EpisodeHeader(state, vm) }
+-                Box(Modifier.navEnter(220)) { EpisodeHeader(state, vm) }
++                EpisodeHeader(state, vm)
              }
-@@ -662,8 +733,7 @@ private fun DetailScreen(
+ 
+             if (state.ranges.size > 1 && state.episodeQuery.isBlank()) {
+@@ -644,7 +728,7 @@ private fun DetailScreen(
+                             .ifBlank { state.meta?.episodeThumbnails?.get(ep.number).orEmpty() }
+                             .ifBlank { anime?.let { a -> a.cover.ifBlank { a.poster } }.orEmpty() },
+                     )
+-                    Box(Modifier.animateItem().staggerIn(stagger, ep.id, index)) {
++                    Box(Modifier.staggerIn(stagger, ep.id, index)) {
+                     EpisodeRow(
+                         shown,
+                         progress[ep.id],
+@@ -662,8 +746,7 @@ private fun DetailScreen(
              }
          
          }
@@ -215,7 +268,7 @@ index e5cbdd4..7d6fe39 100644
              // Wide windows: info on the left, the long episode list on the right, each scrolling on its own.
              val episodeListState = rememberLazyListState()
              Row(Modifier.fillMaxSize()) {
-@@ -688,7 +758,7 @@ private fun DetailScreen(
+@@ -688,7 +771,7 @@ private fun DetailScreen(
                  modifier = Modifier.fillMaxHeight().readableWidth().hazeSource(hazeState),
              ) {
                  infoItems()
@@ -224,7 +277,7 @@ index e5cbdd4..7d6fe39 100644
              }
          }
  
-@@ -1318,46 +1388,6 @@ private fun EpisodeDownloadButton(download: DownloadItem?, onDownload: () -> Uni
+@@ -1318,46 +1401,6 @@ private fun EpisodeDownloadButton(download: DownloadItem?, onDownload: () -> Uni
      }
  }
  
@@ -271,7 +324,7 @@ index e5cbdd4..7d6fe39 100644
  /** Opens the manga this anime adapts. */
  @Composable
  private fun ReadMangaButton(lookup: MangaLookup, onClick: () -> Unit, modifier: Modifier) {
-@@ -1394,3 +1424,54 @@ private fun CastRow(cast: List<CastEntry>) {
+@@ -1394,3 +1437,54 @@ private fun CastRow(cast: List<CastEntry>) {
          }
      }
  }
@@ -327,7 +380,7 @@ index e5cbdd4..7d6fe39 100644
 +    }
 +}
 diff --git a/app/src/main/java/com/fuwanime/ui/detail/TrailerPlayerScreen.kt b/app/src/main/java/com/fuwanime/ui/detail/TrailerPlayerScreen.kt
-index 5227d70..a324878 100644
+index 5227d70..d088cfd 100644
 --- a/app/src/main/java/com/fuwanime/ui/detail/TrailerPlayerScreen.kt
 +++ b/app/src/main/java/com/fuwanime/ui/detail/TrailerPlayerScreen.kt
 @@ -2,6 +2,15 @@ package com.fuwanime.ui.detail
@@ -346,7 +399,25 @@ index 5227d70..a324878 100644
  import androidx.compose.foundation.layout.Box
  import androidx.compose.foundation.layout.Column
  import androidx.compose.foundation.layout.Row
-@@ -183,3 +192,94 @@ private fun TrailerExoPlayer(streams: TrailerStreams, onConfirmed: () -> Unit, o
+@@ -135,7 +144,7 @@ fun TrailerPlayerRoute(
+ 
+ /** Media3 player for the resolved trailer stream; reports READY/playing and errors back up. */
+ @Composable
+-private fun TrailerExoPlayer(streams: TrailerStreams, onConfirmed: () -> Unit, onFailed: () -> Unit) {
++private fun TrailerExoPlayer(streams: TrailerStreams, onConfirmed: () -> Unit, onFailed: () -> Unit, modifier: Modifier = Modifier.fillMaxSize()) {
+     val context = LocalContext.current
+     val player = remember(streams) {
+         val dataSource = OkHttpDataSource.Factory(OkHttpClient())
+@@ -170,7 +179,7 @@ private fun TrailerExoPlayer(streams: TrailerStreams, onConfirmed: () -> Unit, o
+     }
+     DisposableEffect(player) { onDispose { player.release() } }
+     AndroidView(
+-        modifier = Modifier.fillMaxSize(),
++        modifier = modifier,
+         factory = { ctx ->
+             PlayerView(ctx).apply {
+                 this.player = player
+@@ -183,3 +192,93 @@ private fun TrailerExoPlayer(streams: TrailerStreams, onConfirmed: () -> Unit, o
          update = { it.player = player },
      )
  }
@@ -381,25 +452,40 @@ index 5227d70..a324878 100644
 +        if (!confirmedPlaying) mediaFailed = true
 +    }
 +    val label = stringResource(R.string.watch_trailer)
++    // The thumbnail stays composed under the player and the modifier chain never changes shape:
++    // tapping only adds the player on top, sized to the card itself (matchParentSize), instead of
++    // swapping the whole subtree inside the lazy list item — that swap crashed on device with
++    // "LayoutNode should be attached to an owner" during placement.
 +    Box(
 +        modifier
 +            .fillMaxWidth()
 +            .aspectRatio(16f / 9f)
 +            .clip(MaterialTheme.shapes.medium)
-+            .background(MaterialTheme.colorScheme.surfaceVariant)
-+            .then(
-+                if (playing) Modifier
-+                else Modifier
-+                    .clickable { playing = true }
-+                    .semantics {
-+                        contentDescription = label
-+                    },
-+            ),
++            .background(Color.Black)
++            .clickable(enabled = !playing) { playing = true }
++            .semantics { contentDescription = label },
 +        contentAlignment = Alignment.Center,
 +    ) {
-+        if (!playing) {
-+            NetImage(thumbnail.ifBlank { fallbackThumbnail }, Modifier.fillMaxSize())
-+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.25f)), contentAlignment = Alignment.Center) {
++        NetImage(thumbnail.ifBlank { fallbackThumbnail }, Modifier.matchParentSize())
++        if (playing) {
++            val s = streams
++            when {
++                !resolved -> FuwaLoading(Modifier.size(36.dp), color = Color.White)
++                s != null && !mediaFailed -> TrailerExoPlayer(
++                    streams = s,
++                    onConfirmed = { confirmedPlaying = true },
++                    onFailed = { mediaFailed = true },
++                    modifier = Modifier.matchParentSize(),
++                )
++                else -> InlineTrailerPlayer(
++                    thumbnail = thumbnail,
++                    fallbackThumbnail = fallbackThumbnail,
++                    trailerUrl = url,
++                    modifier = Modifier.matchParentSize(),
++                )
++            }
++        } else {
++            Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.25f)), contentAlignment = Alignment.Center) {
 +                Box(
 +                    Modifier.size(56.dp).background(Color.Black.copy(alpha = 0.65f), CircleShape),
 +                    contentAlignment = Alignment.Center,
@@ -422,22 +508,6 @@ index 5227d70..a324878 100644
 +                    .background(Color.Black.copy(alpha = 0.55f), MaterialTheme.shapes.extraSmall)
 +                    .padding(horizontal = 8.dp, vertical = 3.dp),
 +            )
-+        } else {
-+            val s = streams
-+            when {
-+                !resolved -> FuwaLoading(Modifier.size(36.dp), color = Color.White)
-+                s != null && !mediaFailed -> TrailerExoPlayer(
-+                    streams = s,
-+                    onConfirmed = { confirmedPlaying = true },
-+                    onFailed = { mediaFailed = true },
-+                )
-+                else -> InlineTrailerPlayer(
-+                    thumbnail = thumbnail,
-+                    fallbackThumbnail = fallbackThumbnail,
-+                    trailerUrl = url,
-+                    modifier = Modifier.fillMaxSize(),
-+                )
-+            }
 +        }
 +    }
 +}
