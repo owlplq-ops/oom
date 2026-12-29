@@ -1,3 +1,73 @@
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index 4bb020a..3caa844 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -54,7 +54,7 @@ android {
+     targetSdk = 37
+     // F-Droid & CI pass VERSION_CODE/VERSION_NAME as env vars. Fallback to fixed
+     // values when not set (deterministic, not epoch minutes).
+-    versionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 43006000
++    versionCode = maxOf(System.getenv("VERSION_CODE")?.toIntOrNull() ?: 43006000, 15)
+     versionName = System.getenv("VERSION_NAME") ?: "3.6.0"
+     // Instrumented tests exercise the real Comix OCR/translation pipeline on an emulator.
+     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+@@ -68,6 +68,56 @@ android {
+   }
+ 
+   signingConfigs {
++    // Pinned debug key: CI runners otherwise generate a fresh debug keystore per run,
++    // so every build had a different certificate and could not install over the last.
++    // This is a throwaway debug key (password "android"), embedded so all builds share it.
++    getByName("debug") {
++      val pinned = layout.buildDirectory.file("pinned-debug.p12").get().asFile
++      pinned.parentFile.mkdirs()
++      pinned.writeBytes(java.util.Base64.getDecoder().decode(
++    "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"
++      ))
++      storeFile = pinned
++      storePassword = "android"
++      keyAlias = "androiddebugkey"
++      keyPassword = "android"
++      storeType = "PKCS12"
++    }
+     if (releaseKeystore != null && !releasePassword.isNullOrBlank()) {
+       create("release") {
+         storeFile = releaseKeystore
 diff --git a/app/src/main/java/com/fuwanime/data/Models.kt b/app/src/main/java/com/fuwanime/data/Models.kt
 index 961996a..b105453 100644
 --- a/app/src/main/java/com/fuwanime/data/Models.kt
