@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index 4bb020a..18d8ee4 100644
+index 4bb020a..06f2456 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -54,7 +54,7 @@ android {
@@ -35,24 +35,6 @@ index 4bb020a..18d8ee4 100644
      }
    }
    compileOptions {
-@@ -222,3 +232,17 @@ dependencies {
-   androidTestImplementation(libs.androidx.test.runner)
-   debugImplementation(libs.androidx.compose.ui.tooling)
- }
-+
-+// TEMP diagnostic: capture compiler errors and surface as annotation.
-+val capturedLog = StringBuilder()
-+logging.addStandardOutputListener { capturedLog.append(it) }
-+logging.addStandardErrorListener { capturedLog.append(it) }
-+gradle.buildFinished {
-+  if (failure != null) {
-+    val lines = capturedLog.toString().lines()
-+      .filter { it.contains("e: ") || it.contains("error:") || it.contains("warning:") }
-+      .joinToString("\n").ifBlank { capturedLog.toString().takeLast(6000) }
-+    val msg = lines.take(8000).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-+    println("::error title=BUILDFAIL::$msg")
-+  }
-+}
 diff --git a/app/pinned-debug.p12 b/app/pinned-debug.p12
 new file mode 100644
 index 0000000000000000000000000000000000000000..3d844e46f68a81d3bbb92e9166f16caee4e0326e
@@ -1998,7 +1980,7 @@ index 51fd008..b31b5da 100644
 +    )
 +}
 diff --git a/app/src/main/java/com/fuwanime/ui/detail/TrailerPlayerScreen.kt b/app/src/main/java/com/fuwanime/ui/detail/TrailerPlayerScreen.kt
-index 5227d70..5c06c58 100644
+index 5227d70..f7433bf 100644
 --- a/app/src/main/java/com/fuwanime/ui/detail/TrailerPlayerScreen.kt
 +++ b/app/src/main/java/com/fuwanime/ui/detail/TrailerPlayerScreen.kt
 @@ -2,6 +2,15 @@ package com.fuwanime.ui.detail
@@ -2061,7 +2043,7 @@ index 5227d70..5c06c58 100644
          factory = { ctx ->
              PlayerView(ctx).apply {
                  this.player = player
-@@ -183,3 +196,110 @@ private fun TrailerExoPlayer(streams: TrailerStreams, onConfirmed: () -> Unit, o
+@@ -183,3 +196,111 @@ private fun TrailerExoPlayer(streams: TrailerStreams, onConfirmed: () -> Unit, o
          update = { it.player = player },
      )
  }
@@ -2172,6 +2154,7 @@ index 5227d70..5c06c58 100644
 +                .padding(horizontal = 8.dp, vertical = 3.dp),
 +        )
 +    }
++}
 diff --git a/app/src/main/res/values-ar/strings_watch.xml b/app/src/main/res/values-ar/strings_watch.xml
 index bf4471c..a54cdea 100644
 --- a/app/src/main/res/values-ar/strings_watch.xml
