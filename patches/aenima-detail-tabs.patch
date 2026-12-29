@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index 4bb020a..2550533 100644
+index 4bb020a..3ee543e 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -54,7 +54,7 @@ android {
@@ -7,7 +7,7 @@ index 4bb020a..2550533 100644
      // F-Droid & CI pass VERSION_CODE/VERSION_NAME as env vars. Fallback to fixed
      // values when not set (deterministic, not epoch minutes).
 -    versionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 43006000
-+    versionCode = maxOf(System.getenv("VERSION_CODE")?.toIntOrNull() ?: 43006000, 19)
++    versionCode = maxOf(System.getenv("VERSION_CODE")?.toIntOrNull() ?: 43006000, 20)
      versionName = System.getenv("VERSION_NAME") ?: "3.6.0"
      // Instrumented tests exercise the real Comix OCR/translation pipeline on an emulator.
      testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -82,13 +82,14 @@ index 7736574..35ed47c 100644
      /** Airing schedule for the Schedule tab (AniList entries resolved to the Anime3rb catalogue). */
      val anilistSchedule by lazy {
 diff --git a/app/src/main/java/com/fuwanime/data/Models.kt b/app/src/main/java/com/fuwanime/data/Models.kt
-index 961996a..b105453 100644
+index 961996a..1759b04 100644
 --- a/app/src/main/java/com/fuwanime/data/Models.kt
 +++ b/app/src/main/java/com/fuwanime/data/Models.kt
-@@ -127,7 +127,19 @@ data class LatestRelease(val anime: Anime, val episodeLabel: String, val updated
+@@ -126,8 +126,19 @@ data class OpMark(val startMs: Long, val endMs: Long) {
+ data class LatestRelease(val anime: Anime, val episodeLabel: String, val updatedAt: String)
  
  /** One entry of a title's franchise list ("S1", "Movie", …) from the detail response. */
- @Immutable
+-@Immutable
 -data class SeasonEntry(val anime: Anime, val label: String)
 +data class SeasonEntry(
 +    val anime: Anime,
