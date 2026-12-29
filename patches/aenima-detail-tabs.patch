@@ -1,0 +1,485 @@
+diff --git a/app/src/main/java/com/fuwanime/ui/detail/DetailScreen.kt b/app/src/main/java/com/fuwanime/ui/detail/DetailScreen.kt
+index e5cbdd4..7d6fe39 100644
+--- a/app/src/main/java/com/fuwanime/ui/detail/DetailScreen.kt
++++ b/app/src/main/java/com/fuwanime/ui/detail/DetailScreen.kt
+@@ -113,6 +113,9 @@ import androidx.compose.runtime.LaunchedEffect
+ import androidx.compose.runtime.derivedStateOf
+ import androidx.compose.runtime.getValue
+ import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.mutableIntStateOf
++import androidx.compose.material3.SecondaryTabRow
++import androidx.compose.material3.Tab
+ import androidx.compose.runtime.produceState
+ import androidx.compose.runtime.remember
+ import androidx.compose.runtime.saveable.rememberSaveable
+@@ -177,7 +180,6 @@ import com.fuwanime.ui.components.ErrorState
+ import com.fuwanime.ui.components.AddToListDialog
+ import com.fuwanime.ui.components.PersonalRatingNoteCard
+ import com.fuwanime.ui.components.NetImage
+-import com.fuwanime.ui.components.PosterRow
+ import com.fuwanime.ui.components.SectionHeader
+ import com.fuwanime.ui.components.SkeletonBox
+ import com.fuwanime.ui.components.fadeToBackground
+@@ -266,6 +268,16 @@ private fun DetailScreen(
+     var collectionDialog by rememberSaveable { mutableStateOf(false) }
+     var notificationDialog by rememberSaveable { mutableStateOf(false) }
+     var addToListDialog by rememberSaveable { mutableStateOf(false) }
++    // Three tabs under the header/actions: 0 home, 1 episodes, 2 related. Opening a season from
++    // the episodes tab lands on that season's episodes tab (origin prefix below).
++    var selectedTab by rememberSaveable(anime?.id, origin) {
++        mutableIntStateOf(if (origin?.startsWith("season-episodes") == true) 1 else 0)
++    }
++    val config = LocalConfiguration.current
++    val twoPane = twoPaneDetail(config.screenWidthDp, config.screenHeightDp)
++    // Wide windows keep episodes in their own pane, so the left pane shows home + related and no tab bar.
++    val showHome = twoPane || selectedTab == 0
++    val showRelated = twoPane || selectedTab == 2
+     val lists by vm.lists.collectAsStateWithLifecycle()
+     val listMemberships by vm.listMemberships.collectAsStateWithLifecycle()
+     val resume = remember(progress) { progress.values.maxByOrNull { it.updatedAt } }
+@@ -479,7 +491,38 @@ private fun DetailScreen(
+                 }
+             }
+ 
+-            if (anime != null) {
++            if (anime != null && !twoPane) {
++                item(key = "detail-tabs") {
++                    SecondaryTabRow(
++                        selectedTabIndex = selectedTab,
++                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
++                        divider = {},
++                        modifier = Modifier.padding(top = 4.dp),
++                    ) {
++                        listOf(
++                            stringResource(R.string.detail_tab_home),
++                            stringResource(R.string.watch_episodes_title),
++                            stringResource(R.string.detail_tab_related),
++                        ).forEachIndexed { index, label ->
++                            Tab(
++                                selected = selectedTab == index,
++                                onClick = { selectedTab = index },
++                                selectedContentColor = MaterialTheme.colorScheme.primary,
++                                unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
++                                text = {
++                                    Text(
++                                        label,
++                                        style = MaterialTheme.typography.titleSmall,
++                                        fontWeight = if (selectedTab == index) FontWeight.Bold else FontWeight.Normal,
++                                    )
++                                },
++                            )
++                        }
++                    }
++                }
++            }
++
++            if (anime != null && showHome) {
+                 if (anime.genres.isNotEmpty()) {
+                     item(key = "genres") {
+                         var genresExpanded by rememberSaveable(anime.id) { mutableStateOf(false) }
+@@ -525,18 +568,11 @@ private fun DetailScreen(
+                 }
+                 state.meta?.takeIf { it.trailerUrl.isNotBlank() }?.let { meta ->
+                     item(key = "trailer") {
+-                        TrailerCard(
++                        // Plays inside the trailer card's own area on this page; no fullscreen, no navigation.
++                        TrailerInlineCard(
++                            url = meta.trailerUrl,
+                             thumbnail = meta.trailerThumbnail,
+                             fallbackThumbnail = anime?.let { a -> a.cover.ifBlank { a.poster } }.orEmpty(),
+-                            onClick = {
+-                                // The trailer plays on its own stream page (Media3, like episodes),
+-                                // not in a WebView and not in an external app.
+-                                onPlayTrailer(
+-                                    meta.trailerUrl,
+-                                    anime?.title.orEmpty(),
+-                                    meta.trailerThumbnail.ifBlank { anime?.cover.orEmpty() },
+-                                )
+-                            },
+                             modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp),
+                         )
+                     }
+@@ -558,44 +594,79 @@ private fun DetailScreen(
+                 if (state.meta != null) {
+                     item(key = "anilist") { AniListFooter(onUnlink = vm::unlinkMeta) }
+                 }
+-                if (state.seasons.isNotEmpty()) {
+-                    item(key = "seasons") {
+-                        Column(Modifier.padding(top = 24.dp)) {
+-                            SectionHeader(stringResource(R.string.watch_season_related))
+-                            Spacer(Modifier.height(12.dp))
+-                            val labels = state.seasons.associate { it.anime.id to it.label }
+-                            val viewingNow = stringResource(R.string.watch_now_viewing)
+-                            PosterRow(
+-                                state.seasons.map { it.anime },
+-                                loading = false,
+-                                // The franchise includes this anime, in airing order; its own card is not a link.
+-                                onClick = { if (it.id != anime.id) onAnimeClick(it, "season-$entryKey") },
+-                                caption = { a ->
+-                                    if (a.id == anime.id) viewingNow else labels[a.id]?.takeIf { it.isNotBlank() }
+-                                },
+-                                origin = "season-$entryKey",
+-                                highlightId = anime.id,
+-                            )
+-                        }
++            }
++
++            if (anime != null && showRelated) {
++                item(key = "related-seasons-header") {
++                    Column(Modifier.padding(top = 24.dp)) {
++                        SectionHeader(stringResource(R.string.watch_season_related))
++                        Spacer(Modifier.height(12.dp))
++                    }
++                }
++                if (state.seasons.isEmpty()) {
++                    item(key = "related-empty") {
++                        Text(
++                            stringResource(R.string.detail_related_empty),
++                            color = MaterialTheme.colorScheme.onSurfaceVariant,
++                            style = MaterialTheme.typography.bodyMedium,
++                            modifier = Modifier.padding(horizontal = 20.dp),
++                        )
++                    }
++                } else {
++                    // Vertical list in release order (state.seasons is already watch-ordered),
++                    // current work highlighted; stacked above similar, no horizontal rows.
++                    items(state.seasons, key = { "related-" + it.anime.id }) { entry ->
++                        RelatedAnimeRow(
++                            anime = entry.anime,
++                            caption = entry.label.takeIf { it.isNotBlank() },
++                            highlighted = entry.anime.id == anime.id,
++                            onClick = { if (entry.anime.id != anime.id) onAnimeClick(entry.anime, "season-$entryKey") },
++                        )
+                     }
+                 }
+                 if (state.similar.isNotEmpty()) {
+-                    item(key = "similar") {
++                    item(key = "related-similar-header") {
+                         Column(Modifier.padding(top = 24.dp)) {
+                             SectionHeader(stringResource(R.string.watch_similar))
+                             Spacer(Modifier.height(12.dp))
+-                            PosterRow(
+-                                state.similar,
+-                                loading = false,
+-                                onClick = { onAnimeClick(it, "similar-$entryKey") },
+-                                origin = "similar-$entryKey",
+-                            )
+                         }
+                     }
++                    items(state.similar, key = { "similar-" + it.id }) { similar ->
++                        RelatedAnimeRow(
++                            anime = similar,
++                            caption = null,
++                            highlighted = false,
++                            onClick = { onAnimeClick(similar, "similar-$entryKey") },
++                        )
++                    }
+                 }
+             }
+         }
+         val episodeItems: LazyListScope.() -> Unit = {
++            if (anime != null && state.seasons.isNotEmpty()) {
++                item(key = "season-chips") {
++                    LazyRow(
++                        contentPadding = PaddingValues(horizontal = 20.dp),
++                        horizontalArrangement = Arrangement.spacedBy(8.dp),
++                        modifier = Modifier.padding(top = 16.dp),
++                    ) {
++                        items(state.seasons, key = { "chip-" + it.anime.id }) { entry ->
++                            FilterChip(
++                                selected = entry.anime.id == anime.id,
++                                // Safest with current state: another season opens its own detail page
++                                // (its progress/downloads stay keyed to that work), landing on its episodes tab.
++                                onClick = {
++                                    if (entry.anime.id != anime.id) {
++                                        onAnimeClick(entry.anime, "season-episodes-$entryKey")
++                                    }
++                                },
++                                label = { Text(entry.label.ifBlank { entry.anime.title }, maxLines = 1) },
++                                modifier = Modifier.heightIn(min = 48.dp),
++                            )
++                        }
++                    }
++                }
++            }
+             item(key = "epHeader") {
+                 Box(Modifier.navEnter(220)) { EpisodeHeader(state, vm) }
+             }
+@@ -662,8 +733,7 @@ private fun DetailScreen(
+             }
+         
+         }
+-        val config = LocalConfiguration.current
+-        if (twoPaneDetail(config.screenWidthDp, config.screenHeightDp)) {
++        if (twoPane) {
+             // Wide windows: info on the left, the long episode list on the right, each scrolling on its own.
+             val episodeListState = rememberLazyListState()
+             Row(Modifier.fillMaxSize()) {
+@@ -688,7 +758,7 @@ private fun DetailScreen(
+                 modifier = Modifier.fillMaxHeight().readableWidth().hazeSource(hazeState),
+             ) {
+                 infoItems()
+-                if (!infoFailed) episodeItems()
++                if (!infoFailed && selectedTab == 1) episodeItems()
+             }
+         }
+ 
+@@ -1318,46 +1388,6 @@ private fun EpisodeDownloadButton(download: DownloadItem?, onDownload: () -> Uni
+     }
+ }
+ 
+-/** Clickable trailer card: AniList's poster frame with a play badge; the trailer opens outside the app. */
+-@Composable
+-private fun TrailerCard(
+-    thumbnail: String,
+-    fallbackThumbnail: String,
+-    onClick: () -> Unit,
+-    modifier: Modifier = Modifier,
+-) {
+-    val label = stringResource(R.string.watch_trailer)
+-    Box(
+-        modifier
+-            .fillMaxWidth()
+-            .aspectRatio(16f / 9f)
+-            .clip(MaterialTheme.shapes.medium)
+-            .background(MaterialTheme.colorScheme.surfaceVariant)
+-            .clickable(onClick = onClick)
+-            .semantics { contentDescription = label },
+-    ) {
+-        NetImage(thumbnail.ifBlank { fallbackThumbnail }, Modifier.fillMaxSize())
+-        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.25f)), contentAlignment = Alignment.Center) {
+-            Box(
+-                Modifier.size(56.dp).background(Color.Black.copy(alpha = 0.65f), CircleShape),
+-                contentAlignment = Alignment.Center,
+-            ) {
+-                Icon(Icons.Rounded.PlayArrow, null, Modifier.size(34.dp), tint = Color.White)
+-            }
+-        }
+-        Text(
+-            label,
+-            style = MaterialTheme.typography.labelLarge,
+-            color = Color.White,
+-            modifier = Modifier
+-                .align(Alignment.BottomStart)
+-                .padding(10.dp)
+-                .background(Color.Black.copy(alpha = 0.55f), MaterialTheme.shapes.extraSmall)
+-                .padding(horizontal = 8.dp, vertical = 3.dp),
+-        )
+-    }
+-}
+-
+ /** Opens the manga this anime adapts. */
+ @Composable
+ private fun ReadMangaButton(lookup: MangaLookup, onClick: () -> Unit, modifier: Modifier) {
+@@ -1394,3 +1424,54 @@ private fun CastRow(cast: List<CastEntry>) {
+         }
+     }
+ }
++
++/** One vertical row in the related tab: poster, title, and type/year/label, in the app's own card style. */
++@Composable
++private fun RelatedAnimeRow(anime: Anime, caption: String?, highlighted: Boolean, onClick: () -> Unit) {
++    val viewingNow = stringResource(R.string.watch_now_viewing)
++    val meta = listOfNotNull(
++        caption,
++        anime.type.takeIf { it.isNotBlank() }?.let { typeLabel(LocalContext.current.resources, it) },
++        anime.displayYear.takeIf { it.isNotBlank() },
++        viewingNow.takeIf { highlighted },
++    ).joinToString(" · ")
++    Row(
++        Modifier
++            .fillMaxWidth()
++            .padding(horizontal = 20.dp, vertical = 4.dp)
++            .clip(MaterialTheme.shapes.medium)
++            .background(
++                if (highlighted) MaterialTheme.colorScheme.primaryContainer
++                else MaterialTheme.colorScheme.surfaceContainerLow,
++            )
++            .clickable(onClick = onClick)
++            .padding(10.dp),
++        verticalAlignment = Alignment.CenterVertically,
++    ) {
++        NetImage(
++            anime.poster.ifBlank { anime.cover },
++            Modifier.width(52.dp).aspectRatio(2f / 3f).clip(MaterialTheme.shapes.small),
++        )
++        Spacer(Modifier.width(12.dp))
++        Column(Modifier.weight(1f)) {
++            Text(
++                anime.title,
++                style = MaterialTheme.typography.titleSmall,
++                fontWeight = FontWeight.Bold,
++                maxLines = 2,
++                overflow = TextOverflow.Ellipsis,
++            )
++            if (meta.isNotBlank()) {
++                Spacer(Modifier.height(4.dp))
++                Text(
++                    meta,
++                    style = MaterialTheme.typography.bodySmall,
++                    color = if (highlighted) MaterialTheme.colorScheme.onPrimaryContainer
++                    else MaterialTheme.colorScheme.onSurfaceVariant,
++                    maxLines = 1,
++                    overflow = TextOverflow.Ellipsis,
++                )
++            }
++        }
++    }
++}
+diff --git a/app/src/main/java/com/fuwanime/ui/detail/TrailerPlayerScreen.kt b/app/src/main/java/com/fuwanime/ui/detail/TrailerPlayerScreen.kt
+index 5227d70..587179a 100644
+--- a/app/src/main/java/com/fuwanime/ui/detail/TrailerPlayerScreen.kt
++++ b/app/src/main/java/com/fuwanime/ui/detail/TrailerPlayerScreen.kt
+@@ -2,6 +2,15 @@ package com.fuwanime.ui.detail
+ import com.fuwanime.ui.components.FuwaLoading
+ 
+ import androidx.compose.foundation.background
++import androidx.compose.foundation.clickable
++import CircleShape
++import androidx.compose.material.icons.rounded.PlayArrow
++import androidx.compose.ui.draw.clip
++import androidx.compose.ui.res.stringResource
++import androidx.compose.ui.semantics.contentDescription
++import androidx.compose.ui.semantics.semantics
++import com.fuwanime.R
++import com.fuwanime.ui.components.NetImage
+ import androidx.compose.foundation.layout.Box
+ import androidx.compose.foundation.layout.Column
+ import androidx.compose.foundation.layout.Row
+@@ -183,3 +192,94 @@ private fun TrailerExoPlayer(streams: TrailerStreams, onConfirmed: () -> Unit, o
+         update = { it.player = player },
+     )
+ }
++
++/**
++ * Trailer card on the detail page: tapping it plays the trailer inside the card's own 16:9 area,
++ * on the same page — no fullscreen and no navigation. Same ladder as [TrailerPlayerRoute]:
++ * direct Media3 stream first, WebView fallback on failure.
++ */
++@Composable
++fun TrailerInlineCard(
++    url: String,
++    thumbnail: String,
++    fallbackThumbnail: String,
++    modifier: Modifier = Modifier,
++) {
++    var playing by remember(url) { mutableStateOf(false) }
++    val client = remember { OkHttpClient() }
++    var streams by remember(url) { mutableStateOf<TrailerStreams?>(null) }
++    var resolved by remember(url) { mutableStateOf(false) }
++    var mediaFailed by remember(url) { mutableStateOf(false) }
++    var confirmedPlaying by remember(url) { mutableStateOf(false) }
++    LaunchedEffect(playing, url) {
++        if (!playing || resolved) return@LaunchedEffect
++        streams = resolveTrailerStreams(url, client)
++        resolved = true
++    }
++    LaunchedEffect(streams) {
++        val s = streams ?: return@LaunchedEffect
++        confirmedPlaying = false
++        delay(15_000)
++        if (!confirmedPlaying) mediaFailed = true
++    }
++    val label = stringResource(R.string.watch_trailer)
++    Box(
++        modifier
++            .fillMaxWidth()
++            .aspectRatio(16f / 9f)
++            .clip(MaterialTheme.shapes.medium)
++            .background(MaterialTheme.colorScheme.surfaceVariant)
++            .then(
++                if (playing) Modifier
++                else Modifier
++                    .clickable { playing = true }
++                    .semantics {
++                        contentDescription = label
++                    },
++            ),
++        contentAlignment = Alignment.Center,
++    ) {
++        if (!playing) {
++            NetImage(thumbnail.ifBlank { fallbackThumbnail }, Modifier.fillMaxSize())
++            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.25f)), contentAlignment = Alignment.Center) {
++                Box(
++                    Modifier.size(56.dp).background(Color.Black.copy(alpha = 0.65f), CircleShape),
++                    contentAlignment = Alignment.Center,
++                ) {
++                    Icon(
++                        Icons.Rounded.PlayArrow,
++                        null,
++                        Modifier.size(34.dp),
++                        tint = Color.White,
++                    )
++                }
++            }
++            Text(
++                label,
++                style = MaterialTheme.typography.labelLarge,
++                color = Color.White,
++                modifier = Modifier
++                    .align(Alignment.BottomStart)
++                    .padding(10.dp)
++                    .background(Color.Black.copy(alpha = 0.55f), MaterialTheme.shapes.extraSmall)
++                    .padding(horizontal = 8.dp, vertical = 3.dp),
++            )
++        } else {
++            val s = streams
++            when {
++                !resolved -> FuwaLoading(Modifier.size(36.dp), color = Color.White)
++                s != null && !mediaFailed -> TrailerExoPlayer(
++                    streams = s,
++                    onConfirmed = { confirmedPlaying = true },
++                    onFailed = { mediaFailed = true },
++                )
++                else -> InlineTrailerPlayer(
++                    thumbnail = thumbnail,
++                    fallbackThumbnail = fallbackThumbnail,
++                    trailerUrl = url,
++                    modifier = Modifier.fillMaxSize(),
++                )
++            }
++        }
++    }
++}
+diff --git a/app/src/main/res/values-ar/strings_watch.xml b/app/src/main/res/values-ar/strings_watch.xml
+index bf4471c..6623b28 100644
+--- a/app/src/main/res/values-ar/strings_watch.xml
++++ b/app/src/main/res/values-ar/strings_watch.xml
+@@ -7,6 +7,9 @@
+     <string name="watch_loading_episodes">جاري تحميل الحلقات…</string>
+     <string name="watch_season_related">المواسم وما يتصل بها</string>
+     <string name="watch_similar">أنمي مشابه</string>
++    <string name="detail_tab_home">الرئيسية</string>
++    <string name="detail_tab_related">ذات صلة</string>
++    <string name="detail_related_empty">لا توجد مواسم أو أعمال مرتبطة متاحة لهذا العمل من مصدره الحالي.</string>
+     <string name="watch_now_viewing">يتم مشاهدته الآن</string>
+     <string name="watch_no_episodes">لا توجد حلقات بعد.</string>
+     <string name="watch_episode_not_found">لم يتم العثور على الحلقة %1$s.</string>
+diff --git a/app/src/main/res/values-en/strings_watch.xml b/app/src/main/res/values-en/strings_watch.xml
+index 23cf02f..511f1eb 100644
+--- a/app/src/main/res/values-en/strings_watch.xml
++++ b/app/src/main/res/values-en/strings_watch.xml
+@@ -7,6 +7,9 @@
+     <string name="watch_loading_episodes">Loading episodes…</string>
+     <string name="watch_season_related">Seasons &amp; Related</string>
+     <string name="watch_similar">Similar Anime</string>
++    <string name="detail_tab_home">Home</string>
++    <string name="detail_tab_related">Related</string>
++    <string name="detail_related_empty">No seasons or related works are available for this title from its current source.</string>
+     <string name="watch_now_viewing">Viewing now</string>
+     <string name="watch_no_episodes">No episodes yet.</string>
+     <string name="watch_episode_not_found">Episode %1$s not found.</string>
+diff --git a/app/src/main/res/values/strings_watch.xml b/app/src/main/res/values/strings_watch.xml
+index 23cf02f..511f1eb 100644
+--- a/app/src/main/res/values/strings_watch.xml
++++ b/app/src/main/res/values/strings_watch.xml
+@@ -7,6 +7,9 @@
+     <string name="watch_loading_episodes">Loading episodes…</string>
+     <string name="watch_season_related">Seasons &amp; Related</string>
+     <string name="watch_similar">Similar Anime</string>
++    <string name="detail_tab_home">Home</string>
++    <string name="detail_tab_related">Related</string>
++    <string name="detail_related_empty">No seasons or related works are available for this title from its current source.</string>
+     <string name="watch_now_viewing">Viewing now</string>
+     <string name="watch_no_episodes">No episodes yet.</string>
+     <string name="watch_episode_not_found">Episode %1$s not found.</string>
