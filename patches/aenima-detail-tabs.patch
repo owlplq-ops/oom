@@ -379,6 +379,101 @@ index e5cbdd4..c241dac 100644
 +        }
 +    }
 +}
+diff --git a/app/src/main/java/com/fuwanime/ui/detail/DetailViewModel.kt b/app/src/main/java/com/fuwanime/ui/detail/DetailViewModel.kt
+index 39b489c..659188f 100644
+--- a/app/src/main/java/com/fuwanime/ui/detail/DetailViewModel.kt
++++ b/app/src/main/java/com/fuwanime/ui/detail/DetailViewModel.kt
+@@ -28,6 +28,8 @@ import com.fuwanime.data.local.CollectionStatus
+ import com.fuwanime.data.local.ContentPreferenceEntity
+ import com.fuwanime.data.local.TitleNotifyMode
+ import com.fuwanime.data.remote.AnimeApiService.Companion.EPISODE_PAGE_SIZE
++import com.fuwanime.data.remote.isAnime3rbId
++import com.fuwanime.data.remote.isAnimeSlayerId
+ import com.fuwanime.data.remote.isKuramanimeId
+ import com.fuwanime.data.remote.isOtakudesuId
+ import com.fuwanime.data.remote.isRajadonghuaId
+@@ -191,6 +193,7 @@ class DetailViewModel(
+                     // Before loadSimilar (a suspend network call), so a quick "Tonton" finds the link.
+                     loadMeta(d.anime)
+                     loadSimilar(d.anime)
++                    if (d.seasons.isEmpty()) loadFranchiseFromSearch(d.anime)
+                 }
+                 .onFailure { e ->
+                     _state.update { it.copy(loadingInfo = false, infoError = e.friendlyText()) }
+@@ -201,6 +204,34 @@ class DetailViewModel(
+         }
+     }
+ 
++
++    /**
++     * Arabic sources return no franchise list, so the seasons chips and the related tab would
++     * always be empty for them. Derive the franchise from the same source's own search: query the
++     * base title (season suffix stripped) and keep titles that start with it — seasons, movies
++     * and specials of the same series — ordered by release year.
++     */
++    private fun loadFranchiseFromSearch(anime: Anime) {
++        val base = baseTitle(anime.title)
++        if (base.isBlank()) return
++        viewModelScope.launch {
++            val found = when {
++                isAnime3rbId(anime.id) -> repo.anime3rbSearch(base).getOrNull()
++                isAnimeSlayerId(anime.id) -> repo.animeSlayerSearch(base).getOrNull()
++                else -> null
++            }.orEmpty()
++            val franchise = found
++                .filter { it.id.isNotBlank() && isFranchiseTitle(it.title, base) }
++                .distinctBy { it.id }
++            if (franchise.none { it.id != anime.id }) return@launch
++            val entries = franchise.map { SeasonEntry(it, seasonLabel(it.title, base)) }
++            _state.update { s ->
++                if (s.anime?.id != anime.id || s.seasons.isNotEmpty()) s
++                else s.copy(seasons = watchOrder(anime, entries))
++            }
++        }
++    }
++
+     /** Titles whose genres resemble this anime's, from a genre-filtered pool, without its own franchise. */
+     private suspend fun loadSimilar(anime: Anime) {
+         if (anime.genres.isEmpty()) return
+@@ -479,3 +510,38 @@ class DetailViewModel(
+ fun episodesInRange(episodes: List<Episode>, from: Double?, to: Double?): List<Episode> =
+     episodes.filter { it.sortKey != Double.MAX_VALUE && (from == null || it.sortKey >= from) && (to == null || it.sortKey <= to) }
+         .sortedBy { it.sortKey }
++
++/** Title without its season/part suffix: "Black Clover 2nd Season" -> "Black Clover". */
++fun baseTitle(title: String): String {
++    var t = title.trim()
++    val patterns = listOf(
++        Regex("""(?i)\s*[-:]?\s*(\d+(st|nd|rd|th)\s+)?season\s*\d*\s*$"""),
++        Regex("""(?i)\s*[-:]?\s*part\s*\d+\s*$"""),
++        Regex("""(?i)\s*[-:]?\s*final\s+season\s*$"""),
++        Regex("""\s*[-:]?\s*الموسم\s+\S+\s*$"""),
++        Regex("""\s*[-:]?\s*الجزء\s+\S+\s*$"""),
++    )
++    var changed = true
++    while (changed) {
++        changed = false
++        for (re in patterns) {
++            val stripped = re.replace(t, "").trim().trimEnd('-', ':').trim()
++            if (stripped.isNotBlank() && stripped != t) { t = stripped; changed = true }
++        }
++    }
++    return t
++}
++
++/** Chip/row label for a franchise entry: the part of the title after the base title, else the title. */
++fun seasonLabel(title: String, base: String): String {
++    val rest = title.trim().removePrefix(base).trim().trimStart('-', ':', ' ').trim()
++    return rest.ifBlank { title.trim() }
++}
++
++/** Same franchise: the title is the base title, or continues it after a separator (season, movie, special). */
++fun isFranchiseTitle(title: String, base: String): Boolean {
++    val t = title.trim()
++    if (!t.startsWith(base, ignoreCase = true)) return false
++    val rest = t.drop(base.length)
++    return rest.isEmpty() || !rest.first().isLetterOrDigit()
++}
 diff --git a/app/src/main/java/com/fuwanime/ui/detail/TrailerPlayerScreen.kt b/app/src/main/java/com/fuwanime/ui/detail/TrailerPlayerScreen.kt
 index 5227d70..d088cfd 100644
 --- a/app/src/main/java/com/fuwanime/ui/detail/TrailerPlayerScreen.kt
