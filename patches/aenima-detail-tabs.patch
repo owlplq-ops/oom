@@ -327,7 +327,7 @@ index e5cbdd4..7d6fe39 100644
 +    }
 +}
 diff --git a/app/src/main/java/com/fuwanime/ui/detail/TrailerPlayerScreen.kt b/app/src/main/java/com/fuwanime/ui/detail/TrailerPlayerScreen.kt
-index 5227d70..587179a 100644
+index 5227d70..a324878 100644
 --- a/app/src/main/java/com/fuwanime/ui/detail/TrailerPlayerScreen.kt
 +++ b/app/src/main/java/com/fuwanime/ui/detail/TrailerPlayerScreen.kt
 @@ -2,6 +2,15 @@ package com.fuwanime.ui.detail
@@ -335,7 +335,7 @@ index 5227d70..587179a 100644
  
  import androidx.compose.foundation.background
 +import androidx.compose.foundation.clickable
-+import CircleShape
++import androidx.compose.foundation.shape.CircleShape
 +import androidx.compose.material.icons.rounded.PlayArrow
 +import androidx.compose.ui.draw.clip
 +import androidx.compose.ui.res.stringResource
