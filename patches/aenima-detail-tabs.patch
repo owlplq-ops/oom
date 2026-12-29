@@ -173,7 +173,7 @@ index c7ad2d0..2f4d8ed 100644
   * AniList's trailer -> a watchable URL. Most trailers are YouTube ids; Dailymotion ids also occur.
   * Anything else (e.g. an unnamed site) is dropped rather than handed an unusable link.
 diff --git a/app/src/main/java/com/fuwanime/data/remote/TrailerStreamResolver.kt b/app/src/main/java/com/fuwanime/data/remote/TrailerStreamResolver.kt
-index ba3fe5f..13eea7b 100644
+index ba3fe5f..0b857c8 100644
 --- a/app/src/main/java/com/fuwanime/data/remote/TrailerStreamResolver.kt
 +++ b/app/src/main/java/com/fuwanime/data/remote/TrailerStreamResolver.kt
 @@ -32,9 +32,9 @@ private const val YT_VR_UA =
@@ -199,29 +199,29 @@ index ba3fe5f..13eea7b 100644
 +    YtClient(
 +        "IOS", "20.10.4",
 +        "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
-+        mapOf("deviceMake" to "Apple", "deviceModel" to "iPhone16,2", "osName" to "iPhone", "osVersion" to "18.3.2.22D82"),,
++        mapOf("deviceMake" to "Apple", "deviceModel" to "iPhone16,2", "osName" to "iPhone", "osVersion" to "18.3.2.22D82"),
 +        clientId = 5,
 +    ),
 +    YtClient(
 +        "ANDROID_VR", "1.65.10", YT_VR_UA,
-+        mapOf("deviceMake" to "Oculus", "deviceModel" to "Quest 3", "androidSdkVersion" to 32, "osName" to "Android", "osVersion" to "12"),,
++        mapOf("deviceMake" to "Oculus", "deviceModel" to "Quest 3", "androidSdkVersion" to 32, "osName" to "Android", "osVersion" to "12"),
 +        clientId = 28,
 +    ),
 +    YtClient(
 +        "TVHTML5_SIMPLY_EMBEDDED_PLAYER", "2.0",
 +        "Mozilla/5.0 (PlayStation; PlayStation 4/12.02) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.4 Safari/605.1.15",
-+        emptyMap(),,
++        emptyMap(),
 +        clientId = 85,
 +    ),
 +    YtClient(
 +        "WEB_EMBEDDED_PLAYER", "1.20250101.00.00",
 +        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
-+        emptyMap(),,
++        emptyMap(),
 +        clientId = 56,
 +    ),
 +    YtClient(
 +        "ANDROID", "20.10.38", YT_APP_UA,
-+        mapOf("androidSdkVersion" to 34, "osName" to "Android", "osVersion" to "14"),,
++        mapOf("androidSdkVersion" to 34, "osName" to "Android", "osVersion" to "14"),
 +        clientId = 3,
 +    ),
 +)
