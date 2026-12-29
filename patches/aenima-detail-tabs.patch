@@ -333,16 +333,83 @@ index ba3fe5f..0b857c8 100644
      }.getOrNull()
  }
 diff --git a/app/src/main/java/com/fuwanime/ui/detail/DetailMeta.kt b/app/src/main/java/com/fuwanime/ui/detail/DetailMeta.kt
-index 7a364ec..ba44b10 100644
+index 7a364ec..cbc1474 100644
 --- a/app/src/main/java/com/fuwanime/ui/detail/DetailMeta.kt
 +++ b/app/src/main/java/com/fuwanime/ui/detail/DetailMeta.kt
-@@ -34,9 +34,10 @@ fun watchOrder(current: Anime, seasons: List<SeasonEntry>): List<SeasonEntry> {
+@@ -28,15 +28,76 @@ fun airingLabel(res: Resources, episode: Int, airingAtMs: Long, nowMs: Long, tz:
+ fun scoreLabel(score: Int?): String? =
+     score?.takeIf { it > 0 }?.let { "★ ${it / 10},${it % 10}" }
+ 
++private fun normTitle(s: String): String =
++    s.lowercase().replace(Regex("""[^a-z0-9\u0600-\u06FF]+"""), " ").trim()
++
++private fun titleTokens(s: String): Set<String> = normTitle(s).split(' ').filter { it.isNotBlank() }.toSet()
++
++private fun isSpecialish(e: SeasonEntry): Boolean {
++    val t = (e.anime.type + " " + e.label).lowercase()
++    return listOf("special", "movie", "ova", "ona", "خاص", "فيلم", "أوفا", "أونا").any { t.contains(it) }
++}
++
++/**
++ * Same work listed twice: once from AniList and once from the Arabic source, under slightly
++ * different titles (e.g. a special with "Part 2" in one title and without it in the other).
++ * Exact normalized titles always match; fuzzy token containment only for specials/movies, so
++ * season parts (Part 1 vs Part 2, both TV) are never merged into each other.
++ */
++fun sameFranchiseWork(a: SeasonEntry, b: SeasonEntry): Boolean {
++    if (a.anime.id == b.anime.id) return true
++    val na = normTitle(a.anime.title); val nb = normTitle(b.anime.title)
++    if (na.isNotEmpty() && na == nb) return true
++    if (!isSpecialish(a) && !isSpecialish(b)) return false
++    val ta = titleTokens(a.anime.title) - setOf("part", "cour")
++    val tb = titleTokens(b.anime.title) - setOf("part", "cour")
++    if (ta.isEmpty() || tb.isEmpty()) return false
++    val smaller = if (ta.size <= tb.size) ta else tb
++    val larger = if (ta.size <= tb.size) tb else ta
++    // Containment ignoring a stray part number token.
++    return smaller.all { it in larger || it.all { c -> c.isDigit() } } &&
++        larger.count { it !in smaller && !it.all { c -> c.isDigit() } } <= 1
++}
++
++/** Drop duplicate listings of the same work, preferring the current work, then a source entry. */
++fun dedupeFranchise(currentId: String, seasons: List<SeasonEntry>): List<SeasonEntry> {
++    fun rank(e: SeasonEntry): Int = when {
++        e.anime.id == currentId -> 0
++        !e.anime.id.startsWith(ANILIST_PLACEHOLDER_PREFIX) -> 1
++        else -> 2
++    }
++    val kept = mutableListOf<SeasonEntry>()
++    for (e in seasons.sortedBy { rank(it) }) {
++        val dupIndex = kept.indexOfFirst { sameFranchiseWork(it, e) }
++        if (dupIndex < 0) {
++            kept += e
++        } else {
++            // Fill gaps (year/poster/date) of the kept entry from the duplicate.
++            val k = kept[dupIndex]
++            kept[dupIndex] = SeasonEntry(
++                k.anime.copy(
++                    poster = k.anime.poster.ifBlank { e.anime.poster },
++                    year = k.anime.year.ifBlank { e.anime.year },
++                    airedStart = k.anime.airedStart.ifBlank { e.anime.airedStart },
++                    type = k.anime.type.ifBlank { e.anime.type },
++                ),
++                k.label.ifBlank { e.label },
++            )
++        }
++    }
++    return kept
++}
++
+ /** The franchise in airing order, including [current]; empty when there is nothing else to show. */
+ fun watchOrder(current: Anime, seasons: List<SeasonEntry>): List<SeasonEntry> {
+     val others = relatedSeasons(current.id, seasons)
      if (others.isEmpty()) return emptyList()
      val self = seasons.firstOrNull { it.anime.id == current.id } ?: SeasonEntry(current, "")
-     val all = others + self
+-    val all = others + self
 -    // Stable sort: undated entries keep the source order at the end.
 -    return all.filter { it.anime.airedStart.isNotBlank() }.sortedBy { it.anime.airedStart } +
 -        all.filter { it.anime.airedStart.isBlank() }
++    val all = dedupeFranchise(current.id, others + self)
 +    // Release order: full date when known, else the year (search-derived entries often carry
 +    // only a year, and sorting by the blank date left them in search order). Undated last.
 +    fun year(e: SeasonEntry) = e.anime.displayYear.toIntOrNull() ?: Int.MAX_VALUE
@@ -351,7 +418,7 @@ index 7a364ec..ba44b10 100644
  
  /** The entry after [currentId] in [ordered], e.g. S2 after S1. */
 diff --git a/app/src/main/java/com/fuwanime/ui/detail/DetailScreen.kt b/app/src/main/java/com/fuwanime/ui/detail/DetailScreen.kt
-index e5cbdd4..5ada7f7 100644
+index e5cbdd4..a9b72b9 100644
 --- a/app/src/main/java/com/fuwanime/ui/detail/DetailScreen.kt
 +++ b/app/src/main/java/com/fuwanime/ui/detail/DetailScreen.kt
 @@ -113,6 +113,7 @@ import androidx.compose.runtime.LaunchedEffect
@@ -492,7 +559,7 @@ index e5cbdd4..5ada7f7 100644
                              modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp),
                          )
                      }
-@@ -558,46 +607,82 @@ private fun DetailScreen(
+@@ -558,46 +607,86 @@ private fun DetailScreen(
                  if (state.meta != null) {
                      item(key = "anilist") { AniListFooter(onUnlink = vm::unlinkMeta) }
                  }
@@ -539,7 +606,8 @@ index e5cbdd4..5ada7f7 100644
 +                    items(state.seasons, key = { "related-" + it.anime.id }) { entry ->
 +                        RelatedAnimeRow(
 +                            anime = entry.anime,
-+                            caption = entry.label.takeIf { it.isNotBlank() },
++                            caption = if (state.searchingRelatedId == entry.anime.id) "جاري البحث في المصدر…"
++                                else entry.label.takeIf { it.isNotBlank() },
 +                            highlighted = entry.anime.id == anime.id,
 +                            onClick = {
 +                                if (entry.anime.id != anime.id) {
@@ -576,7 +644,7 @@ index e5cbdd4..5ada7f7 100644
              }
          }
          val episodeItems: LazyListScope.() -> Unit = {
-+            val seasonChips = state.seasons.mapNotNull { e -> seasonChipLabel(e)?.let { e to it } }
++            val seasonChips = seasonChipLabels(state.seasons)
 +            if (anime != null && seasonChips.size > 1) {
 +                item(key = "season-chips") {
 +                    LazyRow(
@@ -590,6 +658,9 @@ index e5cbdd4..5ada7f7 100644
 +                                // Switch seasons in place: the episode list below swaps, no new page.
 +                                onClick = { vm.selectSeason(entry) },
 +                                label = { Text(label, maxLines = 1) },
++                                leadingIcon = if (state.searchingRelatedId == entry.anime.id) {
++                                    { CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp) }
++                                } else null,
 +                                modifier = Modifier.heightIn(min = 48.dp),
 +                            )
 +                        }
@@ -602,7 +673,7 @@ index e5cbdd4..5ada7f7 100644
              }
  
              if (state.ranges.size > 1 && state.episodeQuery.isBlank()) {
-@@ -644,7 +729,7 @@ private fun DetailScreen(
+@@ -644,7 +733,7 @@ private fun DetailScreen(
                              .ifBlank { state.meta?.episodeThumbnails?.get(ep.number).orEmpty() }
                              .ifBlank { anime?.let { a -> a.cover.ifBlank { a.poster } }.orEmpty() },
                      )
@@ -611,7 +682,7 @@ index e5cbdd4..5ada7f7 100644
                      EpisodeRow(
                          shown,
                          progress[ep.id],
-@@ -655,15 +740,14 @@ private fun DetailScreen(
+@@ -655,15 +744,14 @@ private fun DetailScreen(
                          onMark = { vm.markEpisode(ep, it) },
                          onRestart = { vm.restartEpisode(ep) },
                          onMarkBefore = { vm.markBefore(ep) },
@@ -629,7 +700,7 @@ index e5cbdd4..5ada7f7 100644
              // Wide windows: info on the left, the long episode list on the right, each scrolling on its own.
              val episodeListState = rememberLazyListState()
              Row(Modifier.fillMaxSize()) {
-@@ -688,7 +772,7 @@ private fun DetailScreen(
+@@ -688,7 +776,7 @@ private fun DetailScreen(
                  modifier = Modifier.fillMaxHeight().readableWidth().hazeSource(hazeState),
              ) {
                  infoItems()
@@ -638,7 +709,7 @@ index e5cbdd4..5ada7f7 100644
              }
          }
  
-@@ -1318,46 +1402,6 @@ private fun EpisodeDownloadButton(download: DownloadItem?, onDownload: () -> Uni
+@@ -1318,46 +1406,6 @@ private fun EpisodeDownloadButton(download: DownloadItem?, onDownload: () -> Uni
      }
  }
  
@@ -685,7 +756,7 @@ index e5cbdd4..5ada7f7 100644
  /** Opens the manga this anime adapts. */
  @Composable
  private fun ReadMangaButton(lookup: MangaLookup, onClick: () -> Unit, modifier: Modifier) {
-@@ -1394,3 +1438,54 @@ private fun CastRow(cast: List<CastEntry>) {
+@@ -1394,3 +1442,54 @@ private fun CastRow(cast: List<CastEntry>) {
          }
      }
  }
@@ -741,7 +812,7 @@ index e5cbdd4..5ada7f7 100644
 +    }
 +}
 diff --git a/app/src/main/java/com/fuwanime/ui/detail/DetailViewModel.kt b/app/src/main/java/com/fuwanime/ui/detail/DetailViewModel.kt
-index 39b489c..716c5d3 100644
+index 39b489c..76e205a 100644
 --- a/app/src/main/java/com/fuwanime/ui/detail/DetailViewModel.kt
 +++ b/app/src/main/java/com/fuwanime/ui/detail/DetailViewModel.kt
 @@ -28,6 +28,8 @@ import com.fuwanime.data.local.CollectionStatus
@@ -753,7 +824,7 @@ index 39b489c..716c5d3 100644
  import com.fuwanime.data.remote.isKuramanimeId
  import com.fuwanime.data.remote.isOtakudesuId
  import com.fuwanime.data.remote.isRajadonghuaId
-@@ -42,6 +44,7 @@ import kotlinx.coroutines.flow.SharingStarted
+@@ -42,10 +44,16 @@ import kotlinx.coroutines.flow.SharingStarted
  import kotlinx.coroutines.flow.StateFlow
  import kotlinx.coroutines.flow.asStateFlow
  import kotlinx.coroutines.flow.first
@@ -761,16 +832,27 @@ index 39b489c..716c5d3 100644
  import kotlinx.coroutines.flow.map
  import kotlinx.coroutines.flow.stateIn
  import kotlinx.coroutines.flow.update
-@@ -73,6 +76,8 @@ data class DetailUiState(
+ import kotlinx.coroutines.launch
++import kotlinx.coroutines.async
++import kotlinx.coroutines.awaitAll
++import kotlinx.coroutines.coroutineScope
++import kotlinx.coroutines.sync.Semaphore
++import kotlinx.coroutines.sync.withPermit
+ import kotlin.math.ceil
+ 
+ /** Franchise entries worth linking from a detail page. */
+@@ -73,6 +81,10 @@ data class DetailUiState(
      val similar: List<Anime> = emptyList(),
      /** The whole franchise in airing order (this anime included), shown as "Season & Terkait". */
      val seasons: List<SeasonEntry> = emptyList(),
 +    /** Season whose episodes the episodes tab shows in place; null = this anime itself. */
 +    val episodesAnime: Anime? = null,
++    /** Related/season entry currently being searched in the source after a tap; null = none. */
++    val searchingRelatedId: String? = null,
      /** AniList score, tags and next airing episode; null until (or unless) the anime is linked. */
      val meta: AnimeMeta? = null,
      /** "Baca versi manga": where the lookup of the source manga stands. */
-@@ -117,8 +122,11 @@ class DetailViewModel(
+@@ -117,8 +129,11 @@ class DetailViewModel(
      val preference: StateFlow<ContentPreferenceEntity?> =
          library.titlePreference("ANIME", animeId).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
  
@@ -783,7 +865,7 @@ index 39b489c..716c5d3 100644
  
      private var episodeJob: Job? = null
      private var searchJob: Job? = null
-@@ -133,9 +141,122 @@ class DetailViewModel(
+@@ -133,9 +148,156 @@ class DetailViewModel(
          viewModelScope.launch {
              val meta = links.link(anime)
              _state.update { it.copy(meta = meta) }
@@ -841,6 +923,35 @@ index 39b489c..716c5d3 100644
 +            val merged = entries + sourceEntries.filter { e -> entries.none { it.anime.id == e.anime.id } }
 +            s.copy(seasons = watchOrder(anime, merged))
 +        }
++        prefetchPlaceholders(anime.id)
++    }
++
++    /**
++     * Resolve AniList placeholders in the saved source in the background as soon as the
++     * franchise list is known, so tapping a season/related entry opens instantly instead of
++     * waiting for a search. Limited parallelism; results replace placeholders in place.
++     */
++    private fun prefetchPlaceholders(forAnimeId: String) {
++        val placeholders = _state.value.seasons
++            .filter { it.anime.id.startsWith(ANILIST_PLACEHOLDER_PREFIX) }
++            .map { it.anime }
++        if (placeholders.isEmpty()) return
++        viewModelScope.launch {
++            val gate = Semaphore(3)
++            coroutineScope {
++                placeholders.map { target ->
++                    async {
++                        gate.withPermit {
++                            if (_state.value.anime?.id != forAnimeId) return@withPermit
++                            val found = searchInSource(target) ?: return@withPermit
++                            if (_state.value.anime?.id == forAnimeId) {
++                                replacePlaceholder(target.id, found)
++                            }
++                        }
++                    }
++                }.awaitAll()
++            }
++        }
 +    }
 +
 +    /**
@@ -851,8 +962,10 @@ index 39b489c..716c5d3 100644
 +        if (!entry.anime.id.startsWith(ANILIST_PLACEHOLDER_PREFIX)) {
 +            onFound(entry.anime); return
 +        }
++        _state.update { it.copy(searchingRelatedId = entry.anime.id) }
 +        viewModelScope.launch {
 +            val found = searchInSource(entry.anime)
++            _state.update { it.copy(searchingRelatedId = null) }
 +            if (found == null) {
 +                say(R.string.detail_related_not_in_source)
 +            } else {
@@ -864,9 +977,12 @@ index 39b489c..716c5d3 100644
 +
 +    private fun replacePlaceholder(placeholderId: String, found: Anime) {
 +        _state.update { s ->
-+            s.copy(seasons = s.seasons.map { e ->
++            val replaced = s.seasons.map { e ->
 +                if (e.anime.id == placeholderId) SeasonEntry(found.copy(poster = found.poster.ifBlank { e.anime.poster }), e.label) else e
-+            })
++            }
++            // The found source entry may already be listed; keep each work once, release order.
++            val current = s.anime
++            s.copy(seasons = if (current != null) watchOrder(current, replaced) else dedupeFranchise(animeId, replaced))
 +        }
 +    }
 +
@@ -906,7 +1022,7 @@ index 39b489c..716c5d3 100644
      /** Finds the manga this anime adapts in the app's manga sources; one lookup at a time, on the user's tap. */
      fun openManga() {
          val s = _state.value
-@@ -190,7 +311,10 @@ class DetailViewModel(
+@@ -190,7 +352,10 @@ class DetailViewModel(
                      }
                      // Before loadSimilar (a suspend network call), so a quick "Tonton" finds the link.
                      loadMeta(d.anime)
@@ -918,7 +1034,7 @@ index 39b489c..716c5d3 100644
                  }
                  .onFailure { e ->
                      _state.update { it.copy(loadingInfo = false, infoError = e.friendlyText()) }
-@@ -201,35 +325,90 @@ class DetailViewModel(
+@@ -201,35 +366,92 @@ class DetailViewModel(
          }
      }
  
@@ -962,14 +1078,16 @@ index 39b489c..716c5d3 100644
              if (s.anime?.id != anime.id) return@update s
 -            s.copy(similar = rankSimilar(anime, candidates, exclude = s.seasons.map { it.anime.id }.toSet()))
 +            s.copy(similar = rankSimilar(anime, candidates.filterNot { c -> franchiseBases(anime.title).any { isFranchiseTitle(c.title, it) } }, exclude = s.seasons.map { it.anime.id }.toSet()))
-         }
-     }
- 
++        }
++    }
++
 +    /** Episodes tab season switch: swap the episode list in place, no new page. */
 +    fun selectSeason(entry: SeasonEntry) {
 +        if (entry.anime.id.startsWith(ANILIST_PLACEHOLDER_PREFIX)) {
++            _state.update { it.copy(searchingRelatedId = entry.anime.id) }
 +            viewModelScope.launch {
 +                val found = searchInSource(entry.anime)
++                _state.update { it.copy(searchingRelatedId = null) }
 +                if (found == null) say(R.string.detail_related_not_in_source)
 +                else {
 +                    replacePlaceholder(entry.anime.id, found)
@@ -977,14 +1095,14 @@ index 39b489c..716c5d3 100644
 +                }
 +            }
 +            return
-+        }
+         }
 +        val target = if (entry.anime.id == animeId) null else entry.anime
 +        if (_state.value.episodesAnime?.id == target?.id) return
 +        _state.update { it.copy(episodesAnime = target, episodes = emptyList(), firstEpisode = null) }
 +        episodesAnimeId.value = target?.id ?: animeId
 +        loadEpisodes()
-+    }
-+
+     }
+ 
 +    private fun episodesId(): String = _state.value.episodesAnime?.id ?: animeId
 +    private fun episodesOwner(): Anime? = _state.value.episodesAnime ?: _state.value.anime
 +
@@ -1013,7 +1131,7 @@ index 39b489c..716c5d3 100644
              val resumePage = history?.let { h ->
                  val n = h.episodeNumber.toDoubleOrNull()
                  if (latest != null && n != null) ((latest - n) / EPISODE_PAGE_SIZE).toInt().coerceIn(0, pageCount - 1) else null
-@@ -255,7 +434,7 @@ class DetailViewModel(
+@@ -255,7 +477,7 @@ class DetailViewModel(
      fun selectPage(page: Int) {
          _state.update { it.copy(selectedPage = page, loadingEpisodes = true, episodesError = null, episodeQuery = "") }
          viewModelScope.launch {
@@ -1022,7 +1140,7 @@ index 39b489c..716c5d3 100644
                  .onSuccess { eps ->
                      if (eps.isEmpty() && page > 0) {
                          // Our page-count estimate overshot (gaps in numbering); drop the empty range.
-@@ -275,7 +454,7 @@ class DetailViewModel(
+@@ -275,7 +497,7 @@ class DetailViewModel(
      private suspend fun updatePrimary(loaded: List<Episode>, page: Int) {
          if (_state.value.firstEpisode != null) return
          val lastPage = _state.value.ranges.maxOfOrNull { it.page } ?: 0
@@ -1031,7 +1149,7 @@ index 39b489c..716c5d3 100644
          _state.update { it.copy(firstEpisode = pageEpisodes.minByOrNull { e -> e.sortKey }) }
      }
  
-@@ -292,7 +471,7 @@ class DetailViewModel(
+@@ -292,7 +514,7 @@ class DetailViewModel(
          searchJob = viewModelScope.launch {
              delay(350)
              _state.update { it.copy(loadingEpisodes = true, episodesError = null) }
@@ -1040,7 +1158,7 @@ index 39b489c..716c5d3 100644
                  .onSuccess { eps ->
                      // Exact match first, then the rest of the substring matches.
                      val sorted = eps.sortedWith(compareBy<Episode> { it.number != digits }.thenBy { it.sortKey })
-@@ -303,8 +482,10 @@ class DetailViewModel(
+@@ -303,8 +525,10 @@ class DetailViewModel(
      }
  
      /** episodeId -> download, for the per-episode download button. */
@@ -1052,7 +1170,7 @@ index 39b489c..716c5d3 100644
  
      /** Resolved by the screen against the app locale; a lambda so counts can use plurals. */
      private val _messages = MutableStateFlow<((Resources) -> String)?>(null)
-@@ -314,7 +495,7 @@ class DetailViewModel(
+@@ -314,7 +538,7 @@ class DetailViewModel(
      fun messageShown() { _messages.value = null }
  
      fun download(episode: Episode) {
@@ -1061,7 +1179,7 @@ index 39b489c..716c5d3 100644
          viewModelScope.launch {
              val prefs = settings.settings.first()
              say(R.string.watch_msg_preparing_episode, episode.number)
-@@ -334,20 +515,20 @@ class DetailViewModel(
+@@ -334,20 +558,20 @@ class DetailViewModel(
       * queued. At most [MAX_BULK_DOWNLOAD] per tap, starting at the low end, so "90 to 120" queues 90 first.
       */
      fun downloadEpisodes(from: Double?, to: Double?) {
@@ -1088,7 +1206,7 @@ index 39b489c..716c5d3 100644
                  }
              }
              val pending = all.filter { ep -> inFlight[ep.id]?.let { it.state == DownloadState.DONE || it.inProgress } != true }
-@@ -446,7 +627,7 @@ class DetailViewModel(
+@@ -446,7 +670,7 @@ class DetailViewModel(
      }
  
      fun markEpisode(episode: Episode, watched: Boolean) {
@@ -1097,7 +1215,7 @@ index 39b489c..716c5d3 100644
          viewModelScope.launch {
              library.markEpisode(anime, episode, watched)
              say(R.string.ux_progress_updated)
-@@ -459,7 +640,7 @@ class DetailViewModel(
+@@ -459,7 +683,7 @@ class DetailViewModel(
      }
  
      fun markBefore(episode: Episode) {
@@ -1106,7 +1224,7 @@ index 39b489c..716c5d3 100644
          val targets = _state.value.episodes.filter { it.sortKey < episode.sortKey }
          viewModelScope.launch {
              library.markEpisodes(anime, targets, true)
-@@ -479,3 +660,114 @@ class DetailViewModel(
+@@ -479,3 +703,138 @@ class DetailViewModel(
  fun episodesInRange(episodes: List<Episode>, from: Double?, to: Double?): List<Episode> =
      episodes.filter { it.sortKey != Double.MAX_VALUE && (from == null || it.sortKey >= from) && (to == null || it.sortKey <= to) }
          .sortedBy { it.sortKey }
@@ -1183,6 +1301,30 @@ index 39b489c..716c5d3 100644
 +    // The base work itself (no season suffix, series type) is season 1.
 +    if (label.isBlank() && (type.isBlank() || type.contains("tv") || type.contains("مسلسل"))) return "الموسم 1"
 +    return null
++}
++
++private fun partNumber(entry: SeasonEntry): Int? =
++    Regex("""(?i)\bpart\s*(\d+)""").find(entry.anime.title + " " + entry.label)?.groupValues?.get(1)?.toIntOrNull()
++        ?: Regex("""الجزء\s+(\d+)""").find(entry.anime.title)?.groupValues?.get(1)?.toIntOrNull()
++
++private val PART_ORDINALS = mapOf(1 to "الأول", 2 to "التاني", 3 to "التالت", 4 to "الرابع", 5 to "الخامس")
++
++/**
++ * Season chips with unambiguous labels: when a season is split into parts, each chip names its
++ * part ("الموسم 2 الجزء الأول" / "الموسم 2 الجزء التاني") instead of repeating "الموسم 2".
++ * The unmarked first part is inferred when a sibling part 2+ of the same season exists.
++ */
++fun seasonChipLabels(seasons: List<SeasonEntry>): List<Pair<SeasonEntry, String>> {
++    val chips = seasons.mapNotNull { e -> seasonChipLabel(e)?.let { e to it } }
++    val partsBySeason = chips.groupBy { it.second }
++        .mapValues { (_, list) -> list.mapNotNull { partNumber(it.first) }.toSet() }
++    return chips.map { (entry, label) ->
++        val explicit = partNumber(entry)
++        val siblings = partsBySeason[label].orEmpty()
++        val part = explicit ?: if (siblings.any { it >= 2 }) 1 else null
++        if (part == null || (siblings.size <= 1 && explicit == null)) entry to label
++        else entry to "$label الجزء ${PART_ORDINALS[part] ?: part}"
++    }
 +}
 +
 +
