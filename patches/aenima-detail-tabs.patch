@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index 4bb020a..3caa844 100644
+index 4bb020a..9e59b1f 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -54,7 +54,7 @@ android {
@@ -7,7 +7,7 @@ index 4bb020a..3caa844 100644
      // F-Droid & CI pass VERSION_CODE/VERSION_NAME as env vars. Fallback to fixed
      // values when not set (deterministic, not epoch minutes).
 -    versionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 43006000
-+    versionCode = maxOf(System.getenv("VERSION_CODE")?.toIntOrNull() ?: 43006000, 15)
++    versionCode = maxOf(System.getenv("VERSION_CODE")?.toIntOrNull() ?: 43006000, 16)
      versionName = System.getenv("VERSION_NAME") ?: "3.6.0"
      // Instrumented tests exercise the real Comix OCR/translation pipeline on an emulator.
      testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -1659,10 +1659,10 @@ index 39b489c..fb9b8f7 100644
 +    else -> romanSeasonNumber(rel.title)?.let { "الموسم $it" }.orEmpty()
 +}
 diff --git a/app/src/main/java/com/fuwanime/ui/detail/TrailerDialog.kt b/app/src/main/java/com/fuwanime/ui/detail/TrailerDialog.kt
-index 51fd008..22c693e 100644
+index 51fd008..b31b5da 100644
 --- a/app/src/main/java/com/fuwanime/ui/detail/TrailerDialog.kt
 +++ b/app/src/main/java/com/fuwanime/ui/detail/TrailerDialog.kt
-@@ -64,16 +64,22 @@ fun InlineTrailerPlayer(
+@@ -64,22 +64,55 @@ fun InlineTrailerPlayer(
      fallbackThumbnail: String,
      trailerUrl: String,
      modifier: Modifier = Modifier,
@@ -1687,7 +1687,40 @@ index 51fd008..22c693e 100644
          // No error signal is itself a signal: advance to the next attempt. The LAST attempt is
          // left alone — a slowly-starting player must not be killed by the watchdog.
          if (!embedError) strategy++
-@@ -88,20 +94,38 @@ fun InlineTrailerPlayer(
+     }
+ 
++    // The AndroidView is never swapped or removed while this item lives in the lazy list:
++    // replacing it (key(strategy)) or swapping it for the error box crashed on device with
++    // "LayoutNode should be attached to an owner" during Box placement. The next attempt is
++    // loaded into the same WebView, and the error message overlays it instead of replacing it.
++    var loadedStrategy by remember(trailerUrl) { mutableIntStateOf(-1) }
+     Box(modifier.background(Color.Black), contentAlignment = Alignment.Center) {
++        if (attempts.isNotEmpty()) {
++            AndroidView(
++                modifier = Modifier.fillMaxSize(),
++                factory = { ctx ->
++                    trailerWebView(ctx, attempts[strategy]) {
++                        if (strategy < attempts.lastIndex) strategy++ else embedError = true
++                    }.also { loadedStrategy = strategy }
++                },
++                update = { webView ->
++                    if (loadedStrategy != strategy && strategy in attempts.indices) {
++                        loadedStrategy = strategy
++                        loadTrailerAttempt(webView, attempts[strategy]) {
++                            if (strategy < attempts.lastIndex) strategy++ else embedError = true
++                        }
++                    }
++                },
++                onRelease = { webView ->
++                    webView.stopLoading()
++                    webView.destroy()
++                },
++            )
++        }
+         if (embedError) {
+             NetImage(thumbnail.ifBlank { fallbackThumbnail }, Modifier.fillMaxSize())
+             Box(
+@@ -88,30 +121,34 @@ fun InlineTrailerPlayer(
                      .background(Color.Black.copy(alpha = 0.7f)),
                  contentAlignment = Alignment.Center,
              ) {
@@ -1699,6 +1732,16 @@ index 51fd008..22c693e 100644
 +                androidx.compose.foundation.layout.Column(
 +                    horizontalAlignment = Alignment.CenterHorizontally,
                      modifier = Modifier.padding(24.dp),
+-                )
+-            }
+-        } else {
+-            androidx.compose.runtime.key(strategy) {
+-                AndroidView(
+-                    modifier = Modifier.fillMaxSize(),
+-                    factory = { ctx ->
+-                        trailerWebView(ctx, attempts[strategy]) { embedError = true }
+-                    },
+-                    update = { /* the trailer URL never changes for this item */ },
 -                )
 +                ) {
 +                    Text(
@@ -1719,21 +1762,8 @@ index 51fd008..22c693e 100644
 +                    }
 +                }
              }
-         } else {
-             androidx.compose.runtime.key(strategy) {
-                 AndroidView(
-                     modifier = Modifier.fillMaxSize(),
-                     factory = { ctx ->
--                        trailerWebView(ctx, attempts[strategy]) { embedError = true }
-+                        trailerWebView(ctx, attempts[strategy]) {
-+                            // Advance the ladder on an embed error; only the last attempt
-+                            // failing shows the clean error message.
-+                            if (strategy < attempts.lastIndex) strategy++ else embedError = true
-+                        }
-                     },
-                     update = { /* the trailer URL never changes for this item */ },
-                 )
-@@ -111,7 +135,7 @@ fun InlineTrailerPlayer(
+         }
+     }
  }
  
  /** One WebView loading attempt: a URL, the UA to present, and optionally a wrapper page. */
@@ -1742,16 +1772,49 @@ index 51fd008..22c693e 100644
  
  /** Watch pages first, then the JS-API wrapper embed, then a bare embed load. */
  internal fun trailerAttempts(trailerUrl: String): List<TrailerAttempt> {
-@@ -139,7 +163,7 @@ internal fun trailerWebView(context: Context, attempt: TrailerAttempt, onEmbedEr
+@@ -139,25 +176,33 @@ internal fun trailerWebView(context: Context, attempt: TrailerAttempt, onEmbedEr
          settings.javaScriptCanOpenWindowsAutomatically = true
          settings.useWideViewPort = true
          settings.loadWithOverviewMode = true
 -        settings.userAgentString = attempt.ua
-+        attempt.ua?.let { settings.userAgentString = it }
          webViewClient = TrailerWebViewClient()
          webChromeClient = TrailerChromeClient(context)
          setBackgroundColor(android.graphics.Color.BLACK)
-@@ -293,3 +317,23 @@ internal fun embedUrl(url: String): String? {
+-        addJavascriptInterface(TrailerBridge(onEmbedError), "FuwaTrailer")
+-        if (attempt.html != null && attempt.baseUrl != null) {
+-            loadDataWithBaseURL(attempt.baseUrl, attempt.html, "text/html", "utf-8", null)
+-        } else {
+-            loadUrl(attempt.url, mapOf("Referer" to "https://www.youtube.com/"))
+-        }
++        loadTrailerAttempt(this, attempt, onEmbedError)
+     }
+ 
++/** Load [attempt] into an existing WebView (the ladder advances without recreating the view). */
++internal fun loadTrailerAttempt(webView: WebView, attempt: TrailerAttempt, onEmbedError: () -> Unit) {
++    attempt.ua?.let { webView.settings.userAgentString = it }
++    webView.removeJavascriptInterface("FuwaTrailer")
++    webView.addJavascriptInterface(TrailerBridge(onEmbedError), "FuwaTrailer")
++    if (attempt.html != null && attempt.baseUrl != null) {
++        webView.loadDataWithBaseURL(attempt.baseUrl, attempt.html, "text/html", "utf-8", null)
++    } else {
++        webView.loadUrl(attempt.url, mapOf("Referer" to "https://www.youtube.com/"))
++    }
++}
++
+ private const val PLAYER_ORIGIN = "https://www.youtube.com"
+ 
+ /** Receives the wrapper's onError signal so YouTube's raw error page is replaced by a clean message. */
+ internal class TrailerBridge(private val onError: () -> Unit) {
++    // Called on the WebView's JavaScript thread: Compose state must only change on the main
++    // thread, mutating it from here raced recomposition and crashed placement on device.
+     @JavascriptInterface
+     fun onError(code: String?) {
+-        onError.invoke()
++        android.os.Handler(android.os.Looper.getMainLooper()).post { onError.invoke() }
+     }
+ }
+ 
+@@ -293,3 +338,23 @@ internal fun embedUrl(url: String): String? {
  internal fun youTubeEmbed(id: String): String =
      "https://www.youtube.com/embed/$id" +
          "?autoplay=1&playsinline=1&rel=0&enablejsapi=1&origin=https%3A%2F%2Fwww.youtube.com"
@@ -1776,7 +1839,7 @@ index 51fd008..22c693e 100644
 +    )
 +}
 diff --git a/app/src/main/java/com/fuwanime/ui/detail/TrailerPlayerScreen.kt b/app/src/main/java/com/fuwanime/ui/detail/TrailerPlayerScreen.kt
-index 5227d70..778713d 100644
+index 5227d70..5c06c58 100644
 --- a/app/src/main/java/com/fuwanime/ui/detail/TrailerPlayerScreen.kt
 +++ b/app/src/main/java/com/fuwanime/ui/detail/TrailerPlayerScreen.kt
 @@ -2,6 +2,15 @@ package com.fuwanime.ui.detail
@@ -1795,7 +1858,15 @@ index 5227d70..778713d 100644
  import androidx.compose.foundation.layout.Box
  import androidx.compose.foundation.layout.Column
  import androidx.compose.foundation.layout.Row
-@@ -39,6 +48,7 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
+@@ -28,6 +37,7 @@ import androidx.compose.runtime.setValue
+ import androidx.compose.ui.Alignment
+ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.draw.alpha
+ import androidx.compose.ui.platform.LocalContext
+ import androidx.compose.ui.text.style.TextOverflow
+ import androidx.compose.ui.unit.dp
+@@ -39,6 +49,7 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
  import androidx.media3.exoplayer.ExoPlayer
  import androidx.media3.exoplayer.source.MergingMediaSource
  import androidx.media3.exoplayer.source.ProgressiveMediaSource
@@ -1803,7 +1874,7 @@ index 5227d70..778713d 100644
  import androidx.media3.ui.AspectRatioFrameLayout
  import androidx.media3.ui.PlayerView
  import com.fuwanime.data.remote.TrailerStreams
-@@ -135,14 +145,16 @@ fun TrailerPlayerRoute(
+@@ -135,14 +146,16 @@ fun TrailerPlayerRoute(
  
  /** Media3 player for the resolved trailer stream; reports READY/playing and errors back up. */
  @Composable
@@ -1822,7 +1893,7 @@ index 5227d70..778713d 100644
              // ANDROID_VR hands out video-only + audio-only streams; play them as one item.
              MergingMediaSource(
                  factory.createMediaSource(MediaItem.fromUri(streams.video)),
-@@ -170,7 +182,7 @@ private fun TrailerExoPlayer(streams: TrailerStreams, onConfirmed: () -> Unit, o
+@@ -170,7 +183,7 @@ private fun TrailerExoPlayer(streams: TrailerStreams, onConfirmed: () -> Unit, o
      }
      DisposableEffect(player) { onDispose { player.release() } }
      AndroidView(
@@ -1831,7 +1902,7 @@ index 5227d70..778713d 100644
          factory = { ctx ->
              PlayerView(ctx).apply {
                  this.player = player
-@@ -183,3 +195,103 @@ private fun TrailerExoPlayer(streams: TrailerStreams, onConfirmed: () -> Unit, o
+@@ -183,3 +196,110 @@ private fun TrailerExoPlayer(streams: TrailerStreams, onConfirmed: () -> Unit, o
          update = { it.player = player },
      )
  }
@@ -1881,60 +1952,67 @@ index 5227d70..778713d 100644
 +        contentAlignment = Alignment.Center,
 +    ) {
 +        NetImage(thumbnail.ifBlank { fallbackThumbnail }, Modifier.matchParentSize())
-+        if (playing) {
-+            val s = streams
-+            when {
-+                // YouTube: official embed first (the direct-stream route is refused by
-+                // YouTube's current checks and only added a long black wait).
-+                com.fuwanime.data.remote.trailerVideoId(url) != null -> InlineTrailerPlayer(
-+                    thumbnail = thumbnail,
-+                    fallbackThumbnail = fallbackThumbnail,
-+                    trailerUrl = url,
-+                    modifier = Modifier.matchParentSize(),
-+                    embedOnly = true,
-+                )
-+                !resolved -> FuwaLoading(Modifier.size(36.dp), color = Color.White)
-+                s != null && !mediaFailed -> TrailerExoPlayer(
-+                    streams = s,
-+                    onConfirmed = { confirmedPlaying = true },
-+                    onFailed = { mediaFailed = true },
-+                    modifier = Modifier.matchParentSize(),
-+                )
-+                else -> InlineTrailerPlayer(
-+                    thumbnail = thumbnail,
-+                    fallbackThumbnail = fallbackThumbnail,
-+                    trailerUrl = url,
-+                    modifier = Modifier.matchParentSize(),
-+                    embedOnly = true,
-+                )
-+            }
-+        } else {
-+            Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.25f)), contentAlignment = Alignment.Center) {
-+                Box(
-+                    Modifier.size(56.dp).background(Color.Black.copy(alpha = 0.65f), CircleShape),
-+                    contentAlignment = Alignment.Center,
-+                ) {
-+                    Icon(
-+                        Icons.Rounded.PlayArrow,
-+                        null,
-+                        Modifier.size(34.dp),
-+                        tint = Color.White,
++        // Player slot and play overlay stay composed for the card's whole life; tapping only
++        // fills the slot and fades the overlay out. Removing/adding subtrees inside this lazy
++        // item crashed placement ("LayoutNode should be attached to an owner").
++        Box(Modifier.matchParentSize(), contentAlignment = Alignment.Center) {
++            if (playing) {
++                val s = streams
++                when {
++                    // YouTube: official embed first (the direct-stream route is refused by
++                    // YouTube's current checks and only added a long black wait).
++                    com.fuwanime.data.remote.trailerVideoId(url) != null -> InlineTrailerPlayer(
++                        thumbnail = thumbnail,
++                        fallbackThumbnail = fallbackThumbnail,
++                        trailerUrl = url,
++                        modifier = Modifier.matchParentSize(),
++                        embedOnly = true,
++                    )
++                    !resolved -> FuwaLoading(Modifier.size(36.dp), color = Color.White)
++                    s != null && !mediaFailed -> TrailerExoPlayer(
++                        streams = s,
++                        onConfirmed = { confirmedPlaying = true },
++                        onFailed = { mediaFailed = true },
++                        modifier = Modifier.matchParentSize(),
++                    )
++                    else -> InlineTrailerPlayer(
++                        thumbnail = thumbnail,
++                        fallbackThumbnail = fallbackThumbnail,
++                        trailerUrl = url,
++                        modifier = Modifier.matchParentSize(),
++                        embedOnly = true,
 +                    )
 +                }
 +            }
-+            Text(
-+                label,
-+                style = MaterialTheme.typography.labelLarge,
-+                color = Color.White,
-+                modifier = Modifier
-+                    .align(Alignment.BottomStart)
-+                    .padding(10.dp)
-+                    .background(Color.Black.copy(alpha = 0.55f), MaterialTheme.shapes.extraSmall)
-+                    .padding(horizontal = 8.dp, vertical = 3.dp),
-+            )
 +        }
++        Box(
++            Modifier.matchParentSize().alpha(if (playing) 0f else 1f).background(Color.Black.copy(alpha = 0.25f)),
++            contentAlignment = Alignment.Center,
++        ) {
++            Box(
++                Modifier.size(56.dp).background(Color.Black.copy(alpha = 0.65f), CircleShape),
++                contentAlignment = Alignment.Center,
++            ) {
++                Icon(
++                    Icons.Rounded.PlayArrow,
++                    null,
++                    Modifier.size(34.dp),
++                    tint = Color.White,
++                )
++            }
++        }
++        Text(
++            label,
++            style = MaterialTheme.typography.labelLarge,
++            color = Color.White,
++            modifier = Modifier
++                .align(Alignment.BottomStart)
++                .alpha(if (playing) 0f else 1f)
++                .padding(10.dp)
++                .background(Color.Black.copy(alpha = 0.55f), MaterialTheme.shapes.extraSmall)
++                .padding(horizontal = 8.dp, vertical = 3.dp),
++        )
 +    }
-+}
 diff --git a/app/src/main/res/values-ar/strings_watch.xml b/app/src/main/res/values-ar/strings_watch.xml
 index bf4471c..a54cdea 100644
 --- a/app/src/main/res/values-ar/strings_watch.xml
