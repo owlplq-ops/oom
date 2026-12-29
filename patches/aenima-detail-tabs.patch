@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index 4bb020a..9e59b1f 100644
+index 4bb020a..b620d64 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -54,7 +54,7 @@ android {
@@ -7,7 +7,7 @@ index 4bb020a..9e59b1f 100644
      // F-Droid & CI pass VERSION_CODE/VERSION_NAME as env vars. Fallback to fixed
      // values when not set (deterministic, not epoch minutes).
 -    versionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 43006000
-+    versionCode = maxOf(System.getenv("VERSION_CODE")?.toIntOrNull() ?: 43006000, 16)
++    versionCode = maxOf(System.getenv("VERSION_CODE")?.toIntOrNull() ?: 43006000, 17)
      versionName = System.getenv("VERSION_NAME") ?: "3.6.0"
      // Instrumented tests exercise the real Comix OCR/translation pipeline on an emulator.
      testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -68,6 +68,19 @@ index 4bb020a..9e59b1f 100644
      if (releaseKeystore != null && !releasePassword.isNullOrBlank()) {
        create("release") {
          storeFile = releaseKeystore
+diff --git a/app/src/main/java/com/fuwanime/FuwaApp.kt b/app/src/main/java/com/fuwanime/FuwaApp.kt
+index 7736574..35ed47c 100644
+--- a/app/src/main/java/com/fuwanime/FuwaApp.kt
++++ b/app/src/main/java/com/fuwanime/FuwaApp.kt
+@@ -182,7 +182,7 @@ class AppContainer(private val app: Application) {
+             incognito = incognito,
+         )
+     }
+-    val animeLinkRepository by lazy { AnimeLinkRepository(database.animeLinkDao(), AniListApi.create(metaHttpClient)) }
++    val animeLinkRepository by lazy { AnimeLinkRepository(database.animeLinkDao(), AniListApi.create(metaHttpClient), synopsisCacheDir = app.cacheDir) }
+ 
+     /** Airing schedule for the Schedule tab (AniList entries resolved to the Anime3rb catalogue). */
+     val anilistSchedule by lazy {
 diff --git a/app/src/main/java/com/fuwanime/data/Models.kt b/app/src/main/java/com/fuwanime/data/Models.kt
 index 961996a..b105453 100644
 --- a/app/src/main/java/com/fuwanime/data/Models.kt
@@ -140,10 +153,20 @@ index 3146c41..d78af4a 100644
      val synonyms: List<String> = emptyList(),
  )
 diff --git a/app/src/main/java/com/fuwanime/data/meta/AnimeLinkRepository.kt b/app/src/main/java/com/fuwanime/data/meta/AnimeLinkRepository.kt
-index 1b1ca76..134d255 100644
+index 1b1ca76..d7dc3cd 100644
 --- a/app/src/main/java/com/fuwanime/data/meta/AnimeLinkRepository.kt
 +++ b/app/src/main/java/com/fuwanime/data/meta/AnimeLinkRepository.kt
-@@ -26,6 +26,58 @@ class AnimeLinkRepository(
+@@ -13,6 +13,9 @@ class AnimeLinkRepository(
+     private val dao: AnimeLinkDao,
+     private val api: AniListApi,
+     private val now: () -> Long = System::currentTimeMillis,
++    /** Disk cache for translated AniList synopses; null disables caching. */
++    private val synopsisCacheDir: java.io.File? = null,
++    private val httpClient: okhttp3.OkHttpClient = okhttp3.OkHttpClient(),
+ ) {
+     /** Metadata for [anime], or null when it is not linked or AniList could not be reached. Never throws. */
+     suspend fun link(anime: Anime): AnimeMeta? = withContext(Dispatchers.IO) {
+@@ -26,6 +29,114 @@ class AnimeLinkRepository(
          }
      }
  
@@ -199,10 +222,66 @@ index 1b1ca76..134d255 100644
 +        seen.values.toList()
 +    }
 +
++    /**
++     * Arabic translation of an AniList synopsis, cached on disk per AniList id so each season
++     * is translated once. Already-Arabic text returns as-is; any failure returns the original.
++     */
++    suspend fun translateSynopsis(anilistId: Int, text: String): String = withContext(Dispatchers.IO) {
++        val original = text.trim()
++        if (original.isEmpty() || original.any { it in '\u0600'..'\u06FF' }) return@withContext original
++        val cacheFile = synopsisCacheDir?.let { java.io.File(it, "synopsis-ar/$anilistId.txt") }
++        cacheFile?.takeIf { it.isFile }?.let { f ->
++            runCatching { f.readText().trim() }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { return@withContext it }
++        }
++        val translated = runCatching {
++            chunkSynopsis(original).map { chunk ->
++                translateChunk(chunk) ?: error("translation failed")
++            }.joinToString(" ")
++        }.getOrNull()?.trim().orEmpty()
++        if (translated.isEmpty() || translated.none { it in '\u0600'..'\u06FF' }) return@withContext original
++        cacheFile?.let { f -> runCatching { f.parentFile?.mkdirs(); f.writeText(translated) } }
++        translated
++    }
++
++    /** Split into <=1200-char chunks on sentence/line boundaries for the translate endpoint. */
++    private fun chunkSynopsis(text: String): List<String> {
++        val parts = text.split(Regex("(?<=[.!?؟])\\s+|\\n+")).map { it.trim() }.filter { it.isNotEmpty() }
++        val chunks = mutableListOf<String>()
++        var current = StringBuilder()
++        for (part in parts) {
++            if (current.isNotEmpty() && current.length + part.length + 1 > 1200) {
++                chunks += current.toString(); current = StringBuilder()
++            }
++            if (current.isNotEmpty()) current.append(' ')
++            current.append(part)
++        }
++        if (current.isNotEmpty()) chunks += current.toString()
++        return chunks.ifEmpty { listOf(text) }
++    }
++
++    private fun translateChunk(chunk: String): String? {
++        val url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=ar&dt=t&q=" +
++            java.net.URLEncoder.encode(chunk, "UTF-8")
++        val request = okhttp3.Request.Builder().url(url)
++            .header("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/124.0 Mobile Safari/537.36")
++            .build()
++        httpClient.newCall(request).execute().use { response ->
++            if (!response.isSuccessful) return null
++            val body = response.body?.string() ?: return null
++            // [[["translated","original",...],...],null,"en",...]
++            val segments = org.json.JSONArray(body).optJSONArray(0) ?: return null
++            val out = StringBuilder()
++            for (i in 0 until segments.length()) {
++                out.append(segments.optJSONArray(i)?.optString(0).orEmpty())
++            }
++            return out.toString().trim().takeIf { it.isNotEmpty() }
++        }
++    }
++
      /** "Bukan anime ini?": hide enrichment for good and never search again. */
      suspend fun unlink(animeId: String) = withContext(Dispatchers.IO) {
          dao.put(AnimeLinkEntity(animeId, LinkState.UNLINKED.name, null, null, null, "", null, null, now()))
-@@ -116,5 +168,7 @@ class AnimeLinkRepository(
+@@ -116,5 +227,7 @@ class AnimeLinkRepository(
  
      private companion object {
          const val TAG = "FuwaMeta"
@@ -558,7 +637,7 @@ index 7a364ec..cbc1474 100644
  
  /** The entry after [currentId] in [ordered], e.g. S2 after S1. */
 diff --git a/app/src/main/java/com/fuwanime/ui/detail/DetailScreen.kt b/app/src/main/java/com/fuwanime/ui/detail/DetailScreen.kt
-index e5cbdd4..4fa9cd7 100644
+index e5cbdd4..098c7c6 100644
 --- a/app/src/main/java/com/fuwanime/ui/detail/DetailScreen.kt
 +++ b/app/src/main/java/com/fuwanime/ui/detail/DetailScreen.kt
 @@ -113,6 +113,7 @@ import androidx.compose.runtime.LaunchedEffect
@@ -812,7 +891,7 @@ index e5cbdd4..4fa9cd7 100644
 +                }
 +            }
 +            state.selectedSeason?.let { season ->
-+                item(key = "season-anilist-info") { SeasonAniListInfo(season) }
++                item(key = "season-anilist-info") { SeasonAniListInfo(season, state.translatingSynopsis) }
 +            }
 +            if (state.resolvingEpisodeId != null) {
 +                item(key = "resolving-episode") {
@@ -885,13 +964,13 @@ index e5cbdd4..4fa9cd7 100644
              }
          }
  
-@@ -946,6 +1056,51 @@ private fun InfoGrid(anime: Anime, meta: AnimeMeta?) {
+@@ -946,6 +1056,54 @@ private fun InfoGrid(anime: Anime, meta: AnimeMeta?) {
      }
  }
  
 +/** The selected season as AniList describes it: poster, title, facts, genres, synopsis. */
 +@Composable
-+private fun SeasonAniListInfo(season: SeasonEntry) {
++private fun SeasonAniListInfo(season: SeasonEntry, translatingSynopsis: Boolean = false) {
 +    val anime = season.anime
 +    Surface(
 +        color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -926,7 +1005,10 @@ index e5cbdd4..4fa9cd7 100644
 +                    }
 +                }
 +            }
-+            if (anime.synopsis.isNotBlank()) {
++            if (translatingSynopsis) {
++                Spacer(Modifier.height(12.dp))
++                Text("جاري ترجمة الوصف…", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
++            } else if (anime.synopsis.isNotBlank()) {
 +                Spacer(Modifier.height(12.dp))
 +                Text(anime.synopsis, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 6, overflow = TextOverflow.Ellipsis)
 +            }
@@ -937,7 +1019,7 @@ index e5cbdd4..4fa9cd7 100644
  @Composable
  private fun EpisodeHeader(state: DetailUiState, vm: DetailViewModel) {
      val gate = rememberDownloadGate()
-@@ -1318,46 +1473,6 @@ private fun EpisodeDownloadButton(download: DownloadItem?, onDownload: () -> Uni
+@@ -1318,46 +1476,6 @@ private fun EpisodeDownloadButton(download: DownloadItem?, onDownload: () -> Uni
      }
  }
  
@@ -984,7 +1066,7 @@ index e5cbdd4..4fa9cd7 100644
  /** Opens the manga this anime adapts. */
  @Composable
  private fun ReadMangaButton(lookup: MangaLookup, onClick: () -> Unit, modifier: Modifier) {
-@@ -1394,3 +1509,54 @@ private fun CastRow(cast: List<CastEntry>) {
+@@ -1394,3 +1512,54 @@ private fun CastRow(cast: List<CastEntry>) {
          }
      }
  }
@@ -1040,7 +1122,7 @@ index e5cbdd4..4fa9cd7 100644
 +    }
 +}
 diff --git a/app/src/main/java/com/fuwanime/ui/detail/DetailViewModel.kt b/app/src/main/java/com/fuwanime/ui/detail/DetailViewModel.kt
-index 39b489c..fb9b8f7 100644
+index 39b489c..a840654 100644
 --- a/app/src/main/java/com/fuwanime/ui/detail/DetailViewModel.kt
 +++ b/app/src/main/java/com/fuwanime/ui/detail/DetailViewModel.kt
 @@ -28,6 +28,8 @@ import com.fuwanime.data.local.CollectionStatus
@@ -1069,7 +1151,7 @@ index 39b489c..fb9b8f7 100644
  import kotlin.math.ceil
  
  /** Franchise entries worth linking from a detail page. */
-@@ -73,6 +81,12 @@ data class DetailUiState(
+@@ -73,6 +81,14 @@ data class DetailUiState(
      val similar: List<Anime> = emptyList(),
      /** The whole franchise in airing order (this anime included), shown as "Season & Terkait". */
      val seasons: List<SeasonEntry> = emptyList(),
@@ -1079,10 +1161,12 @@ index 39b489c..fb9b8f7 100644
 +    val selectedSeason: SeasonEntry? = null,
 +    /** Synthetic AniList episode currently being fetched from the source after a tap; null = none. */
 +    val resolvingEpisodeId: String? = null,
++    /** True while the selected season's AniList synopsis is being translated to Arabic. */
++    val translatingSynopsis: Boolean = false,
      /** AniList score, tags and next airing episode; null until (or unless) the anime is linked. */
      val meta: AnimeMeta? = null,
      /** "Baca versi manga": where the lookup of the source manga stands. */
-@@ -117,8 +131,11 @@ class DetailViewModel(
+@@ -117,8 +133,11 @@ class DetailViewModel(
      val preference: StateFlow<ContentPreferenceEntity?> =
          library.titlePreference("ANIME", animeId).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
  
@@ -1095,7 +1179,7 @@ index 39b489c..fb9b8f7 100644
  
      private var episodeJob: Job? = null
      private var searchJob: Job? = null
-@@ -133,9 +150,81 @@ class DetailViewModel(
+@@ -133,9 +152,81 @@ class DetailViewModel(
          viewModelScope.launch {
              val meta = links.link(anime)
              _state.update { it.copy(meta = meta) }
@@ -1177,7 +1261,7 @@ index 39b489c..fb9b8f7 100644
      /** Finds the manga this anime adapts in the app's manga sources; one lookup at a time, on the user's tap. */
      fun openManga() {
          val s = _state.value
-@@ -186,11 +275,11 @@ class DetailViewModel(
+@@ -186,11 +277,11 @@ class DetailViewModel(
              repo.detailWithSeasons(animeId)
                  .onSuccess { d ->
                      _state.update {
@@ -1191,7 +1275,7 @@ index 39b489c..fb9b8f7 100644
                  }
                  .onFailure { e ->
                      _state.update { it.copy(loadingInfo = false, infoError = e.friendlyText()) }
-@@ -201,41 +290,146 @@ class DetailViewModel(
+@@ -201,41 +292,169 @@ class DetailViewModel(
          }
      }
  
@@ -1204,9 +1288,9 @@ index 39b489c..fb9b8f7 100644
              if (s.anime?.id != anime.id) return@update s
 -            s.copy(similar = rankSimilar(anime, candidates, exclude = s.seasons.map { it.anime.id }.toSet()))
 +            s.copy(similar = rankSimilar(anime, candidates.filterNot { c -> franchiseBases(anime.title).any { isFranchiseTitle(c.title, it) } }, exclude = s.seasons.map { it.anime.id }.toSet()))
-         }
-     }
- 
++        }
++    }
++
 +    /** All AniList episodes of the selected season; the visible page is a slice of this. */
 +    private var seasonEpisodesAll: List<Episode> = emptyList()
 +    /** AniList season id -> source entry, resolved lazily on the first episode tap. */
@@ -1229,7 +1313,7 @@ index 39b489c..fb9b8f7 100644
 +                title = entry.episodeTitles[n.toString()] ?: "Episode $n",
 +                thumbnail = entry.episodeThumbnails[n.toString()].orEmpty(),
 +            )
-+        }
+         }
 +        val pageCount = if (count == null) 1 else ceil(count.toDouble() / EPISODE_PAGE_SIZE).toInt().coerceAtLeast(1)
 +        _state.update {
 +            it.copy(
@@ -1244,6 +1328,29 @@ index 39b489c..fb9b8f7 100644
 +        }
 +        episodesAnimeId.value = resolvedSeasons[entry.anime.id]?.id ?: animeId
 +        selectPage(pageCount - 1)
++        translateSeasonSynopsis(entry)
++    }
++
++    /** AniList synopses are English; show them translated to Arabic (cached), original on failure. */
++    private fun translateSeasonSynopsis(entry: SeasonEntry) {
++        val synopsis = entry.anime.synopsis.trim()
++        if (synopsis.isEmpty() || synopsis.any { it in '\u0600'..'\u06FF' }) return
++        val anilistId = entry.anime.id.removePrefix(ANILIST_PLACEHOLDER_PREFIX).toIntOrNull() ?: return
++        _state.update { it.copy(translatingSynopsis = true) }
++        viewModelScope.launch {
++            val translated = links.translateSynopsis(anilistId, synopsis)
++            _state.update { st ->
++                val updated = st.selectedSeason?.takeIf { it.anime.id == entry.anime.id }
++                    ?.copy(anime = entry.anime.copy(synopsis = translated))
++                st.copy(
++                    translatingSynopsis = false,
++                    selectedSeason = updated ?: st.selectedSeason,
++                    seasons = st.seasons.map { e ->
++                        if (e.anime.id == entry.anime.id) e.copy(anime = e.anime.copy(synopsis = translated)) else e
++                    },
++                )
++            }
++        }
 +    }
 +
 +    /**
@@ -1285,8 +1392,8 @@ index 39b489c..fb9b8f7 100644
 +            ?: repo.episodePage(source.id, 0).getOrNull().orEmpty().firstOrNull { it.number == episode.number }
 +            ?: return null
 +        return source to match.copy(thumbnail = episode.thumbnail.ifBlank { match.thumbnail })
-+    }
-+
+     }
+ 
 +    /** Run [action] with the real source episode, resolving an AniList episode first when needed. */
 +    private fun withSourceEpisode(episode: Episode, action: (Anime, Episode) -> Unit) {
 +        if (!episode.id.startsWith(ANILIST_EPISODE_PREFIX)) {
@@ -1342,7 +1449,7 @@ index 39b489c..fb9b8f7 100644
              _state.update { it.copy(latestEpisode = latest, ranges = ranges) }
              selectPage(startPage)
          }
-@@ -253,10 +447,22 @@ class DetailViewModel(
+@@ -253,10 +472,22 @@ class DetailViewModel(
      }
  
      fun selectPage(page: Int) {
@@ -1366,7 +1473,7 @@ index 39b489c..fb9b8f7 100644
                      if (eps.isEmpty() && page > 0) {
                          // Our page-count estimate overshot (gaps in numbering); drop the empty range.
                          _state.update { s -> s.copy(ranges = s.ranges.filterNot { it.page == page }) }
-@@ -272,10 +478,10 @@ class DetailViewModel(
+@@ -272,10 +503,10 @@ class DetailViewModel(
          }
      }
  
@@ -1380,7 +1487,7 @@ index 39b489c..fb9b8f7 100644
          _state.update { it.copy(firstEpisode = pageEpisodes.minByOrNull { e -> e.sortKey }) }
      }
  
-@@ -289,11 +495,18 @@ class DetailViewModel(
+@@ -289,11 +520,18 @@ class DetailViewModel(
              _state.value.selectedPage?.let { selectPage(it) }
              return
          }
@@ -1400,7 +1507,7 @@ index 39b489c..fb9b8f7 100644
                      // Exact match first, then the rest of the substring matches.
                      val sorted = eps.sortedWith(compareBy<Episode> { it.number != digits }.thenBy { it.sortKey })
                      _state.update { it.copy(episodes = sorted, loadingEpisodes = false) }
-@@ -303,8 +516,10 @@ class DetailViewModel(
+@@ -303,8 +541,10 @@ class DetailViewModel(
      }
  
      /** episodeId -> download, for the per-episode download button. */
@@ -1412,7 +1519,7 @@ index 39b489c..fb9b8f7 100644
  
      /** Resolved by the screen against the app locale; a lambda so counts can use plurals. */
      private val _messages = MutableStateFlow<((Resources) -> String)?>(null)
-@@ -313,8 +528,7 @@ class DetailViewModel(
+@@ -313,8 +553,7 @@ class DetailViewModel(
      private fun say(@androidx.annotation.StringRes id: Int, vararg args: Any) = say(UiText(id, args.toList()))
      fun messageShown() { _messages.value = null }
  
@@ -1422,7 +1529,7 @@ index 39b489c..fb9b8f7 100644
          viewModelScope.launch {
              val prefs = settings.settings.first()
              say(R.string.watch_msg_preparing_episode, episode.number)
-@@ -334,20 +548,28 @@ class DetailViewModel(
+@@ -334,20 +573,28 @@ class DetailViewModel(
       * queued. At most [MAX_BULK_DOWNLOAD] per tap, starting at the low end, so "90 to 120" queues 90 first.
       */
      fun downloadEpisodes(from: Double?, to: Double?) {
@@ -1457,7 +1564,7 @@ index 39b489c..fb9b8f7 100644
                  }
              }
              val pending = all.filter { ep -> inFlight[ep.id]?.let { it.state == DownloadState.DONE || it.inProgress } != true }
-@@ -445,24 +667,28 @@ class DetailViewModel(
+@@ -445,24 +692,28 @@ class DetailViewModel(
          say(R.string.ux_personal_saved)
      }
  
@@ -1496,7 +1603,7 @@ index 39b489c..fb9b8f7 100644
              say(R.string.ux_progress_updated)
          }
      }
-@@ -479,3 +705,161 @@ class DetailViewModel(
+@@ -479,3 +730,161 @@ class DetailViewModel(
  fun episodesInRange(episodes: List<Episode>, from: Double?, to: Double?): List<Episode> =
      episodes.filter { it.sortKey != Double.MAX_VALUE && (from == null || it.sortKey >= from) && (to == null || it.sortKey <= to) }
          .sortedBy { it.sortKey }
