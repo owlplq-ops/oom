@@ -418,7 +418,7 @@ index 7a364ec..cbc1474 100644
  
  /** The entry after [currentId] in [ordered], e.g. S2 after S1. */
 diff --git a/app/src/main/java/com/fuwanime/ui/detail/DetailScreen.kt b/app/src/main/java/com/fuwanime/ui/detail/DetailScreen.kt
-index e5cbdd4..a9b72b9 100644
+index e5cbdd4..4093bfe 100644
 --- a/app/src/main/java/com/fuwanime/ui/detail/DetailScreen.kt
 +++ b/app/src/main/java/com/fuwanime/ui/detail/DetailScreen.kt
 @@ -113,6 +113,7 @@ import androidx.compose.runtime.LaunchedEffect
@@ -673,8 +673,22 @@ index e5cbdd4..a9b72b9 100644
              }
  
              if (state.ranges.size > 1 && state.episodeQuery.isBlank()) {
-@@ -644,7 +733,7 @@ private fun DetailScreen(
-                             .ifBlank { state.meta?.episodeThumbnails?.get(ep.number).orEmpty() }
+@@ -639,12 +728,19 @@ private fun DetailScreen(
+                 else -> itemsIndexed(episodes, key = { _, e -> e.id }) { index, ep ->
+                     // Prefer the source's own thumbnail, then AniList's streaming still for this episode number,
+                     // then the anime's artwork so a row never shows an empty box.
++                    // AniList episode thumbnail first (matched by number), then the source's
++                    // own thumbnail, then the anime artwork so a row never shows an empty box.
++                    val anilistThumb = if (state.episodesAnime == null) {
++                        state.meta?.episodeThumbnails?.get(ep.number).orEmpty()
++                    } else {
++                        state.seasonEpisodeThumbnails[ep.number].orEmpty()
++                    }
+                     val shown = ep.copy(
+-                        thumbnail = ep.thumbnail
+-                            .ifBlank { state.meta?.episodeThumbnails?.get(ep.number).orEmpty() }
++                        thumbnail = anilistThumb
++                            .ifBlank { ep.thumbnail }
                              .ifBlank { anime?.let { a -> a.cover.ifBlank { a.poster } }.orEmpty() },
                      )
 -                    Box(Modifier.animateItem().staggerIn(stagger, ep.id, index)) {
@@ -682,7 +696,7 @@ index e5cbdd4..a9b72b9 100644
                      EpisodeRow(
                          shown,
                          progress[ep.id],
-@@ -655,15 +744,14 @@ private fun DetailScreen(
+@@ -655,15 +751,14 @@ private fun DetailScreen(
                          onMark = { vm.markEpisode(ep, it) },
                          onRestart = { vm.restartEpisode(ep) },
                          onMarkBefore = { vm.markBefore(ep) },
@@ -700,7 +714,7 @@ index e5cbdd4..a9b72b9 100644
              // Wide windows: info on the left, the long episode list on the right, each scrolling on its own.
              val episodeListState = rememberLazyListState()
              Row(Modifier.fillMaxSize()) {
-@@ -688,7 +776,7 @@ private fun DetailScreen(
+@@ -688,7 +783,7 @@ private fun DetailScreen(
                  modifier = Modifier.fillMaxHeight().readableWidth().hazeSource(hazeState),
              ) {
                  infoItems()
@@ -709,7 +723,7 @@ index e5cbdd4..a9b72b9 100644
              }
          }
  
-@@ -1318,46 +1406,6 @@ private fun EpisodeDownloadButton(download: DownloadItem?, onDownload: () -> Uni
+@@ -1318,46 +1413,6 @@ private fun EpisodeDownloadButton(download: DownloadItem?, onDownload: () -> Uni
      }
  }
  
@@ -756,7 +770,7 @@ index e5cbdd4..a9b72b9 100644
  /** Opens the manga this anime adapts. */
  @Composable
  private fun ReadMangaButton(lookup: MangaLookup, onClick: () -> Unit, modifier: Modifier) {
-@@ -1394,3 +1442,54 @@ private fun CastRow(cast: List<CastEntry>) {
+@@ -1394,3 +1449,54 @@ private fun CastRow(cast: List<CastEntry>) {
          }
      }
  }
@@ -812,7 +826,7 @@ index e5cbdd4..a9b72b9 100644
 +    }
 +}
 diff --git a/app/src/main/java/com/fuwanime/ui/detail/DetailViewModel.kt b/app/src/main/java/com/fuwanime/ui/detail/DetailViewModel.kt
-index 39b489c..76e205a 100644
+index 39b489c..bde6408 100644
 --- a/app/src/main/java/com/fuwanime/ui/detail/DetailViewModel.kt
 +++ b/app/src/main/java/com/fuwanime/ui/detail/DetailViewModel.kt
 @@ -28,6 +28,8 @@ import com.fuwanime.data.local.CollectionStatus
@@ -841,7 +855,7 @@ index 39b489c..76e205a 100644
  import kotlin.math.ceil
  
  /** Franchise entries worth linking from a detail page. */
-@@ -73,6 +81,10 @@ data class DetailUiState(
+@@ -73,6 +81,12 @@ data class DetailUiState(
      val similar: List<Anime> = emptyList(),
      /** The whole franchise in airing order (this anime included), shown as "Season & Terkait". */
      val seasons: List<SeasonEntry> = emptyList(),
@@ -849,10 +863,12 @@ index 39b489c..76e205a 100644
 +    val episodesAnime: Anime? = null,
 +    /** Related/season entry currently being searched in the source after a tap; null = none. */
 +    val searchingRelatedId: String? = null,
++    /** AniList episode thumbnails for the season shown in the episodes tab (when not this anime). */
++    val seasonEpisodeThumbnails: Map<String, String> = emptyMap(),
      /** AniList score, tags and next airing episode; null until (or unless) the anime is linked. */
      val meta: AnimeMeta? = null,
      /** "Baca versi manga": where the lookup of the source manga stands. */
-@@ -117,8 +129,11 @@ class DetailViewModel(
+@@ -117,8 +131,11 @@ class DetailViewModel(
      val preference: StateFlow<ContentPreferenceEntity?> =
          library.titlePreference("ANIME", animeId).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
  
@@ -865,7 +881,7 @@ index 39b489c..76e205a 100644
  
      private var episodeJob: Job? = null
      private var searchJob: Job? = null
-@@ -133,9 +148,156 @@ class DetailViewModel(
+@@ -133,9 +150,156 @@ class DetailViewModel(
          viewModelScope.launch {
              val meta = links.link(anime)
              _state.update { it.copy(meta = meta) }
@@ -1022,7 +1038,7 @@ index 39b489c..76e205a 100644
      /** Finds the manga this anime adapts in the app's manga sources; one lookup at a time, on the user's tap. */
      fun openManga() {
          val s = _state.value
-@@ -190,7 +352,10 @@ class DetailViewModel(
+@@ -190,7 +354,10 @@ class DetailViewModel(
                      }
                      // Before loadSimilar (a suspend network call), so a quick "Tonton" finds the link.
                      loadMeta(d.anime)
@@ -1034,7 +1050,7 @@ index 39b489c..76e205a 100644
                  }
                  .onFailure { e ->
                      _state.update { it.copy(loadingInfo = false, infoError = e.friendlyText()) }
-@@ -201,35 +366,92 @@ class DetailViewModel(
+@@ -201,35 +368,99 @@ class DetailViewModel(
          }
      }
  
@@ -1078,9 +1094,9 @@ index 39b489c..76e205a 100644
              if (s.anime?.id != anime.id) return@update s
 -            s.copy(similar = rankSimilar(anime, candidates, exclude = s.seasons.map { it.anime.id }.toSet()))
 +            s.copy(similar = rankSimilar(anime, candidates.filterNot { c -> franchiseBases(anime.title).any { isFranchiseTitle(c.title, it) } }, exclude = s.seasons.map { it.anime.id }.toSet()))
-+        }
-+    }
-+
+         }
+     }
+ 
 +    /** Episodes tab season switch: swap the episode list in place, no new page. */
 +    fun selectSeason(entry: SeasonEntry) {
 +        if (entry.anime.id.startsWith(ANILIST_PLACEHOLDER_PREFIX)) {
@@ -1095,14 +1111,21 @@ index 39b489c..76e205a 100644
 +                }
 +            }
 +            return
-         }
++        }
 +        val target = if (entry.anime.id == animeId) null else entry.anime
 +        if (_state.value.episodesAnime?.id == target?.id) return
-+        _state.update { it.copy(episodesAnime = target, episodes = emptyList(), firstEpisode = null) }
++        _state.update { it.copy(episodesAnime = target, episodes = emptyList(), firstEpisode = null, seasonEpisodeThumbnails = emptyMap()) }
 +        episodesAnimeId.value = target?.id ?: animeId
 +        loadEpisodes()
-     }
- 
++        // AniList episode thumbnails for the selected season, matched by episode number.
++        if (target != null) {
++            viewModelScope.launch {
++                val thumbs = links.link(target)?.episodeThumbnails.orEmpty()
++                _state.update { if (it.episodesAnime?.id == target.id) it.copy(seasonEpisodeThumbnails = thumbs) else it }
++            }
++        }
++    }
++
 +    private fun episodesId(): String = _state.value.episodesAnime?.id ?: animeId
 +    private fun episodesOwner(): Anime? = _state.value.episodesAnime ?: _state.value.anime
 +
@@ -1131,7 +1154,7 @@ index 39b489c..76e205a 100644
              val resumePage = history?.let { h ->
                  val n = h.episodeNumber.toDoubleOrNull()
                  if (latest != null && n != null) ((latest - n) / EPISODE_PAGE_SIZE).toInt().coerceIn(0, pageCount - 1) else null
-@@ -255,7 +477,7 @@ class DetailViewModel(
+@@ -255,7 +486,7 @@ class DetailViewModel(
      fun selectPage(page: Int) {
          _state.update { it.copy(selectedPage = page, loadingEpisodes = true, episodesError = null, episodeQuery = "") }
          viewModelScope.launch {
@@ -1140,7 +1163,7 @@ index 39b489c..76e205a 100644
                  .onSuccess { eps ->
                      if (eps.isEmpty() && page > 0) {
                          // Our page-count estimate overshot (gaps in numbering); drop the empty range.
-@@ -275,7 +497,7 @@ class DetailViewModel(
+@@ -275,7 +506,7 @@ class DetailViewModel(
      private suspend fun updatePrimary(loaded: List<Episode>, page: Int) {
          if (_state.value.firstEpisode != null) return
          val lastPage = _state.value.ranges.maxOfOrNull { it.page } ?: 0
@@ -1149,7 +1172,7 @@ index 39b489c..76e205a 100644
          _state.update { it.copy(firstEpisode = pageEpisodes.minByOrNull { e -> e.sortKey }) }
      }
  
-@@ -292,7 +514,7 @@ class DetailViewModel(
+@@ -292,7 +523,7 @@ class DetailViewModel(
          searchJob = viewModelScope.launch {
              delay(350)
              _state.update { it.copy(loadingEpisodes = true, episodesError = null) }
@@ -1158,7 +1181,7 @@ index 39b489c..76e205a 100644
                  .onSuccess { eps ->
                      // Exact match first, then the rest of the substring matches.
                      val sorted = eps.sortedWith(compareBy<Episode> { it.number != digits }.thenBy { it.sortKey })
-@@ -303,8 +525,10 @@ class DetailViewModel(
+@@ -303,8 +534,10 @@ class DetailViewModel(
      }
  
      /** episodeId -> download, for the per-episode download button. */
@@ -1170,7 +1193,7 @@ index 39b489c..76e205a 100644
  
      /** Resolved by the screen against the app locale; a lambda so counts can use plurals. */
      private val _messages = MutableStateFlow<((Resources) -> String)?>(null)
-@@ -314,7 +538,7 @@ class DetailViewModel(
+@@ -314,7 +547,7 @@ class DetailViewModel(
      fun messageShown() { _messages.value = null }
  
      fun download(episode: Episode) {
@@ -1179,7 +1202,7 @@ index 39b489c..76e205a 100644
          viewModelScope.launch {
              val prefs = settings.settings.first()
              say(R.string.watch_msg_preparing_episode, episode.number)
-@@ -334,20 +558,20 @@ class DetailViewModel(
+@@ -334,20 +567,20 @@ class DetailViewModel(
       * queued. At most [MAX_BULK_DOWNLOAD] per tap, starting at the low end, so "90 to 120" queues 90 first.
       */
      fun downloadEpisodes(from: Double?, to: Double?) {
@@ -1206,7 +1229,7 @@ index 39b489c..76e205a 100644
                  }
              }
              val pending = all.filter { ep -> inFlight[ep.id]?.let { it.state == DownloadState.DONE || it.inProgress } != true }
-@@ -446,7 +670,7 @@ class DetailViewModel(
+@@ -446,7 +679,7 @@ class DetailViewModel(
      }
  
      fun markEpisode(episode: Episode, watched: Boolean) {
@@ -1215,7 +1238,7 @@ index 39b489c..76e205a 100644
          viewModelScope.launch {
              library.markEpisode(anime, episode, watched)
              say(R.string.ux_progress_updated)
-@@ -459,7 +683,7 @@ class DetailViewModel(
+@@ -459,7 +692,7 @@ class DetailViewModel(
      }
  
      fun markBefore(episode: Episode) {
@@ -1224,7 +1247,7 @@ index 39b489c..76e205a 100644
          val targets = _state.value.episodes.filter { it.sortKey < episode.sortKey }
          viewModelScope.launch {
              library.markEpisodes(anime, targets, true)
-@@ -479,3 +703,138 @@ class DetailViewModel(
+@@ -479,3 +712,138 @@ class DetailViewModel(
  fun episodesInRange(episodes: List<Episode>, from: Double?, to: Double?): List<Episode> =
      episodes.filter { it.sortKey != Double.MAX_VALUE && (from == null || it.sortKey >= from) && (to == null || it.sortKey <= to) }
          .sortedBy { it.sortKey }
