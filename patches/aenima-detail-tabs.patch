@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index 4bb020a..b620d64 100644
+index 4bb020a..97f8554 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -54,7 +54,7 @@ android {
@@ -7,7 +7,7 @@ index 4bb020a..b620d64 100644
      // F-Droid & CI pass VERSION_CODE/VERSION_NAME as env vars. Fallback to fixed
      // values when not set (deterministic, not epoch minutes).
 -    versionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 43006000
-+    versionCode = maxOf(System.getenv("VERSION_CODE")?.toIntOrNull() ?: 43006000, 17)
++    versionCode = maxOf(System.getenv("VERSION_CODE")?.toIntOrNull() ?: 43006000, 18)
      versionName = System.getenv("VERSION_NAME") ?: "3.6.0"
      // Instrumented tests exercise the real Comix OCR/translation pipeline on an emulator.
      testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -637,7 +637,7 @@ index 7a364ec..cbc1474 100644
  
  /** The entry after [currentId] in [ordered], e.g. S2 after S1. */
 diff --git a/app/src/main/java/com/fuwanime/ui/detail/DetailScreen.kt b/app/src/main/java/com/fuwanime/ui/detail/DetailScreen.kt
-index e5cbdd4..098c7c6 100644
+index e5cbdd4..51e61e5 100644
 --- a/app/src/main/java/com/fuwanime/ui/detail/DetailScreen.kt
 +++ b/app/src/main/java/com/fuwanime/ui/detail/DetailScreen.kt
 @@ -113,6 +113,7 @@ import androidx.compose.runtime.LaunchedEffect
@@ -964,7 +964,7 @@ index e5cbdd4..098c7c6 100644
              }
          }
  
-@@ -946,6 +1056,54 @@ private fun InfoGrid(anime: Anime, meta: AnimeMeta?) {
+@@ -946,6 +1056,60 @@ private fun InfoGrid(anime: Anime, meta: AnimeMeta?) {
      }
  }
  
@@ -986,13 +986,19 @@ index e5cbdd4..098c7c6 100644
 +                Spacer(Modifier.width(14.dp))
 +                Column(Modifier.weight(1f)) {
 +                    Text(anime.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
++                    val episodeCountText = if (season.episodeCount != null) {
++                        stringResource(R.string.watch_episode_count, season.episodeCount.toString())
++                    } else null
++                    val durationText = if (season.durationMinutes != null) {
++                        stringResource(R.string.stats_minutes, season.durationMinutes)
++                    } else null
 +                    val facts = listOfNotNull(
 +                        season.label.takeIf { it.isNotBlank() },
 +                        anime.type.takeIf { it.isNotBlank() }?.let { typeLabel(LocalContext.current.resources, it) },
 +                        anime.displayYear.takeIf { it.isNotBlank() },
-+                        season.episodeCount?.let { stringResource(R.string.watch_episode_count, it.toString()) },
++                        episodeCountText,
 +                        season.score?.let { "★ ${it / 10},${it % 10}" },
-+                        season.durationMinutes?.let { stringResource(R.string.stats_minutes, it) },
++                        durationText,
 +                        anime.studio.takeIf { it.isNotBlank() },
 +                    ).joinToString(" · ")
 +                    if (facts.isNotBlank()) {
@@ -1019,7 +1025,7 @@ index e5cbdd4..098c7c6 100644
  @Composable
  private fun EpisodeHeader(state: DetailUiState, vm: DetailViewModel) {
      val gate = rememberDownloadGate()
-@@ -1318,46 +1476,6 @@ private fun EpisodeDownloadButton(download: DownloadItem?, onDownload: () -> Uni
+@@ -1318,46 +1482,6 @@ private fun EpisodeDownloadButton(download: DownloadItem?, onDownload: () -> Uni
      }
  }
  
@@ -1066,7 +1072,7 @@ index e5cbdd4..098c7c6 100644
  /** Opens the manga this anime adapts. */
  @Composable
  private fun ReadMangaButton(lookup: MangaLookup, onClick: () -> Unit, modifier: Modifier) {
-@@ -1394,3 +1512,54 @@ private fun CastRow(cast: List<CastEntry>) {
+@@ -1394,3 +1518,54 @@ private fun CastRow(cast: List<CastEntry>) {
          }
      }
  }
