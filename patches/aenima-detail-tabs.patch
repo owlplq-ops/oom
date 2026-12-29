@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index 4bb020a..01ed222 100644
+index 4bb020a..18d8ee4 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -54,7 +54,7 @@ android {
@@ -35,19 +35,21 @@ index 4bb020a..01ed222 100644
      }
    }
    compileOptions {
-@@ -222,3 +232,15 @@ dependencies {
+@@ -222,3 +232,17 @@ dependencies {
    androidTestImplementation(libs.androidx.test.runner)
    debugImplementation(libs.androidx.compose.ui.tooling)
  }
 +
-+// TEMP diagnostic: surface build failure as a workflow annotation.
++// TEMP diagnostic: capture compiler errors and surface as annotation.
++val capturedLog = StringBuilder()
++logging.addStandardOutputListener { capturedLog.append(it) }
++logging.addStandardErrorListener { capturedLog.append(it) }
 +gradle.buildFinished {
-+  val failure = failure
 +  if (failure != null) {
-+    val sb = StringBuilder()
-+    var e: Throwable? = failure
-+    while (e != null) { sb.append(e.toString()).append("\n"); e = e.cause }
-+    val msg = sb.toString().take(8000).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
++    val lines = capturedLog.toString().lines()
++      .filter { it.contains("e: ") || it.contains("error:") || it.contains("warning:") }
++      .joinToString("\n").ifBlank { capturedLog.toString().takeLast(6000) }
++    val msg = lines.take(8000).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
 +    println("::error title=BUILDFAIL::$msg")
 +  }
 +}
