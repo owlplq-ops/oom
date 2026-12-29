@@ -418,7 +418,7 @@ index 7a364ec..cbc1474 100644
  
  /** The entry after [currentId] in [ordered], e.g. S2 after S1. */
 diff --git a/app/src/main/java/com/fuwanime/ui/detail/DetailScreen.kt b/app/src/main/java/com/fuwanime/ui/detail/DetailScreen.kt
-index e5cbdd4..4093bfe 100644
+index e5cbdd4..2c946be 100644
 --- a/app/src/main/java/com/fuwanime/ui/detail/DetailScreen.kt
 +++ b/app/src/main/java/com/fuwanime/ui/detail/DetailScreen.kt
 @@ -113,6 +113,7 @@ import androidx.compose.runtime.LaunchedEffect
@@ -603,7 +603,7 @@ index e5cbdd4..4093bfe 100644
 +                } else {
 +                    // Vertical list in release order (state.seasons is already watch-ordered),
 +                    // current work highlighted; stacked above similar, no horizontal rows.
-+                    items(state.seasons, key = { "related-" + it.anime.id }) { entry ->
++                    items(state.seasons.distinctBy { it.anime.id }, key = { "related-" + it.anime.id }) { entry ->
 +                        RelatedAnimeRow(
 +                            anime = entry.anime,
 +                            caption = if (state.searchingRelatedId == entry.anime.id) "جاري البحث في المصدر…"
@@ -632,7 +632,7 @@ index e5cbdd4..4093bfe 100644
 -                            )
                          }
                      }
-+                    items(state.similar, key = { "similar-" + it.id }) { similar ->
++                    items(state.similar.distinctBy { it.id }, key = { "similar-" + it.id }) { similar ->
 +                        RelatedAnimeRow(
 +                            anime = similar,
 +                            caption = null,
@@ -826,7 +826,7 @@ index e5cbdd4..4093bfe 100644
 +    }
 +}
 diff --git a/app/src/main/java/com/fuwanime/ui/detail/DetailViewModel.kt b/app/src/main/java/com/fuwanime/ui/detail/DetailViewModel.kt
-index 39b489c..bde6408 100644
+index 39b489c..56f0ded 100644
 --- a/app/src/main/java/com/fuwanime/ui/detail/DetailViewModel.kt
 +++ b/app/src/main/java/com/fuwanime/ui/detail/DetailViewModel.kt
 @@ -28,6 +28,8 @@ import com.fuwanime.data.local.CollectionStatus
@@ -1247,7 +1247,7 @@ index 39b489c..bde6408 100644
          val targets = _state.value.episodes.filter { it.sortKey < episode.sortKey }
          viewModelScope.launch {
              library.markEpisodes(anime, targets, true)
-@@ -479,3 +712,138 @@ class DetailViewModel(
+@@ -479,3 +712,158 @@ class DetailViewModel(
  fun episodesInRange(episodes: List<Episode>, from: Double?, to: Double?): List<Episode> =
      episodes.filter { it.sortKey != Double.MAX_VALUE && (from == null || it.sortKey >= from) && (to == null || it.sortKey <= to) }
          .sortedBy { it.sortKey }
@@ -1338,7 +1338,27 @@ index 39b489c..bde6408 100644
 + * The unmarked first part is inferred when a sibling part 2+ of the same season exists.
 + */
 +fun seasonChipLabels(seasons: List<SeasonEntry>): List<Pair<SeasonEntry, String>> {
-+    val chips = seasons.mapNotNull { e -> seasonChipLabel(e)?.let { e to it } }
++    // Unique by anime id first: duplicate entries crashed the lazy row with a repeated key.
++    val unique = seasons.distinctBy { it.anime.id }
++    val explicit = unique.mapNotNull { e -> seasonChipLabel(e)?.let { e to it } }
++    // Season 1 often carries no season marker (just the base title + subtitle), so
++    // seasonChipLabel misses it. Infer it: the earliest TV entry without an explicit
++    // season, when no explicit season 1 chip exists.
++    val chips = if (explicit.any { it.second == "الموسم 1" }) {
++        explicit
++    } else {
++        val seasonOne = unique
++            .filter { e -> explicit.none { it.first.anime.id == e.anime.id } }
++            .filter { e ->
++                val t = e.anime.type.lowercase()
++                (t.isBlank() || t.contains("tv") || t.contains("مسلسل")) &&
++                    !listOf("movie", "special", "ova", "ona", "خاص", "فيلم").any { t.contains(it) }
++            }
++            .minByOrNull { it.anime.displayYear.toIntOrNull() ?: Int.MAX_VALUE }
++        if (seasonOne == null) explicit
++        else (explicit + (seasonOne to "الموسم 1"))
++            .sortedBy { seasons.indexOfFirst { s -> s.anime.id == it.first.anime.id } }
++    }
 +    val partsBySeason = chips.groupBy { it.second }
 +        .mapValues { (_, list) -> list.mapNotNull { partNumber(it.first) }.toSet() }
 +    return chips.map { (entry, label) ->
