@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index 4bb020a..62782d6 100644
+index 4bb020a..01ed222 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -54,7 +54,7 @@ android {
@@ -35,31 +35,20 @@ index 4bb020a..62782d6 100644
      }
    }
    compileOptions {
-@@ -222,3 +232,26 @@ dependencies {
+@@ -222,3 +232,15 @@ dependencies {
    androidTestImplementation(libs.androidx.test.runner)
    debugImplementation(libs.androidx.compose.ui.tooling)
  }
 +
-+// TEMP diagnostic: post build failure to a repo issue so the error is readable.
++// TEMP diagnostic: surface build failure as a workflow annotation.
 +gradle.buildFinished {
-+  val failure = result.failure
-+  val token = System.getenv("GITHUB_TOKEN")
-+  if (failure != null && !token.isNullOrBlank()) {
-+    runCatching {
-+      val sb = StringBuilder()
-+      var e: Throwable? = failure
-+      while (e != null) { sb.append(e.toString()).append("\n"); e = e.cause }
-+      val body = sb.toString().take(60000)
-+        .replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")
-+      val conn = java.net.URI("https://api.github.com/repos/owlplq-ops/oom/issues").toURL()
-+        .openConnection() as java.net.HttpURLConnection
-+      conn.requestMethod = "POST"
-+      conn.setRequestProperty("Authorization", "Bearer $token")
-+      conn.setRequestProperty("Accept", "application/vnd.github+json")
-+      conn.doOutput = true
-+      conn.outputStream.use { it.write("{\"title\":\"build failure diag\",\"body\":\"$body\"}".toByteArray()) }
-+      conn.responseCode
-+    }
++  val failure = failure
++  if (failure != null) {
++    val sb = StringBuilder()
++    var e: Throwable? = failure
++    while (e != null) { sb.append(e.toString()).append("\n"); e = e.cause }
++    val msg = sb.toString().take(8000).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
++    println("::error title=BUILDFAIL::$msg")
 +  }
 +}
 diff --git a/app/pinned-debug.p12 b/app/pinned-debug.p12
