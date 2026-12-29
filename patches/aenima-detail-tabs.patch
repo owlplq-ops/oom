@@ -1,5 +1,192 @@
+diff --git a/app/src/main/java/com/fuwanime/data/Similar.kt b/app/src/main/java/com/fuwanime/data/Similar.kt
+index 381be6e..e3c98fd 100644
+--- a/app/src/main/java/com/fuwanime/data/Similar.kt
++++ b/app/src/main/java/com/fuwanime/data/Similar.kt
+@@ -28,8 +28,13 @@ fun rankSimilar(target: Anime, candidates: List<Anime>, exclude: Set<String>, li
+         .distinctBy { it.id }
+         .mapNotNull { c ->
+             val theirs = c.genres.map { it.trim().lowercase() }.toSet()
+-            val shared = (mine intersect theirs).size
++            val sharedGenres = mine intersect theirs
++            val shared = sharedGenres.size
+             if (shared < minShared) return@mapNotNull null
++            // Broad-only matches (Action+Comedy) are not "similar": when the target has a
++            // specific genre, a candidate must share at least one specific genre too.
++            val specific = mine - BroadGenres.toSet()
++            if (specific.isNotEmpty() && (sharedGenres intersect specific).isEmpty()) return@mapNotNull null
+             val jaccard = shared.toDouble() / (mine union theirs).size
+             val typeBonus = if (target.type.isNotBlank() && c.type.equals(target.type, ignoreCase = true)) 0.15 else 0.0
+             c to jaccard + typeBonus
+diff --git a/app/src/main/java/com/fuwanime/data/remote/TrailerStreamResolver.kt b/app/src/main/java/com/fuwanime/data/remote/TrailerStreamResolver.kt
+index ba3fe5f..4f476ab 100644
+--- a/app/src/main/java/com/fuwanime/data/remote/TrailerStreamResolver.kt
++++ b/app/src/main/java/com/fuwanime/data/remote/TrailerStreamResolver.kt
+@@ -32,9 +32,9 @@ private const val YT_VR_UA =
+     "com.google.android.apps.youtube.vr.oculus/1.62.27 (Linux; U; Android 12; GB) gzip"
+ 
+ /** A resolved trailer: one playable video URL, plus a separate audio URL when the source is split. */
+-data class TrailerStreams(val video: String, val audio: String?, val label: String) {
++data class TrailerStreams(val video: String, val audio: String?, val label: String, val ua: String = YT_VR_UA) {
+     /** What Media3 should fetch with — googlevideo ties the URL to the requesting client. */
+-    val userAgent: String get() = if (label.contains("Dailymotion")) YT_APP_UA else YT_VR_UA
++    val userAgent: String get() = if (label.contains("Dailymotion")) YT_APP_UA else ua
+ }
+ 
+ /** Extracts the YouTube video id from watch/short/youtu.be/embed URLs; null when it is not YouTube. */
+@@ -72,33 +72,69 @@ suspend fun resolveTrailerStreams(url: String, client: OkHttpClient): TrailerStr
+ /** JSON helpers: the project's orEmpty() extensions for JSONArray live inside other files. */
+ private fun JSONArray?.orJsonArray(): JSONArray = this ?: JSONArray()
+ 
++/** InnerTube clients tried in order; each may hand out plain URLs where another is refused. */
++private data class YtClient(val name: String, val version: String, val ua: String, val extra: Map<String, Any>)
++
++private val YT_CLIENTS = listOf(
++    YtClient(
++        "IOS", "20.10.4",
++        "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
++        mapOf("deviceMake" to "Apple", "deviceModel" to "iPhone16,2", "osName" to "iPhone", "osVersion" to "18.3.2.22D82"),
++    ),
++    YtClient(
++        "ANDROID_VR", "1.65.10", YT_VR_UA,
++        mapOf("deviceMake" to "Oculus", "deviceModel" to "Quest 3", "androidSdkVersion" to 32, "osName" to "Android", "osVersion" to "12"),
++    ),
++    YtClient(
++        "TVHTML5_SIMPLY_EMBEDDED_PLAYER", "2.0",
++        "Mozilla/5.0 (PlayStation; PlayStation 4/12.02) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.4 Safari/605.1.15",
++        emptyMap(),
++    ),
++    YtClient(
++        "WEB_EMBEDDED_PLAYER", "1.20250101.00.00",
++        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
++        emptyMap(),
++    ),
++    YtClient(
++        "ANDROID", "20.10.38", YT_APP_UA,
++        mapOf("androidSdkVersion" to 34, "osName" to "Android", "osVersion" to "14"),
++    ),
++)
++
+ private fun youtubeStreams(id: String, client: OkHttpClient): TrailerStreams? {
++    for (yt in YT_CLIENTS) {
++        youtubeStreamsWith(id, client, yt)?.let { return it }
++    }
++    return null
++}
++
++private fun youtubeStreamsWith(id: String, client: OkHttpClient, yt: YtClient): TrailerStreams? {
+     return runCatching {
++        val clientJson = JSONObject()
++            .put("clientName", yt.name)
++            .put("clientVersion", yt.version)
++            .put("hl", "en")
++            .put("gl", "US")
++        yt.extra.forEach { (k, v) -> clientJson.put(k, v) }
+         val body = JSONObject().apply {
++            put("context", JSONObject().put("client", clientJson))
++            put("videoId", id)
++            put("contentCheckOk", true)
++            put("racyCheckOk", true)
+             put(
+-                "context",
++                "playbackContext",
+                 JSONObject().put(
+-                    "client",
+-                    JSONObject()
+-                        .put("clientName", "ANDROID_VR")
+-                        .put("clientVersion", "1.62.27")
+-                        .put("deviceMake", "Oculus")
+-                        .put("deviceModel", "Quest 3")
+-                        .put("androidSdkVersion", 32)
+-                        .put("osName", "Android")
+-                        .put("osVersion", "12")
+-                        .put("hl", "en")
+-                        .put("gl", "US"),
++                    "contentPlaybackContext",
++                    JSONObject().put("html5Preference", "HTML5_PREF_WANTS"),
+                 ),
+             )
+-            put("videoId", id)
+-            put("contentCheckOk", true)
+-            put("racyCheckOk", true)
+         }
+         val req = Request.Builder()
+             .url("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+-            .header("User-Agent", YT_VR_UA)
++            .header("User-Agent", yt.ua)
+             .header("Content-Type", "application/json")
++            .header("X-Youtube-Client-Name", yt.name)
++            .header("X-Youtube-Client-Version", yt.version)
+             .post(body.toString().toRequestBody("application/json".toMediaType()))
+             .build()
+         client.newCall(req).execute().use { r ->
+@@ -107,15 +143,22 @@ private fun youtubeStreams(id: String, client: OkHttpClient): TrailerStreams? {
+             if (root.optJSONObject("playabilityStatus")?.optString("status") != "OK") return null
+             val streaming = root.optJSONObject("streamingData") ?: return null
+ 
++            // HLS manifest (iOS client): one muxed playlist, played by Media3's HLS source.
++            streaming.optString("hlsManifestUrl").takeIf { it.isNotBlank() }?.let {
++                return TrailerStreams(it, null, "YouTube HLS", yt.ua)
++            }
+             // Some clients still return a muxed (video+audio) format; prefer it, it needs no merge.
+             val muxed = streaming.optJSONArray("formats").orJsonArray()
++            var bestMuxed: JSONObject? = null
+             for (i in 0 until muxed.length()) {
+                 val f = muxed.optJSONObject(i) ?: continue
+-                val url = f.optString("url").takeIf { it.isNotBlank() } ?: continue
+-                return TrailerStreams(url, null, f.optString("qualityLabel", "YouTube"))
++                if (f.optString("url").isBlank() || f.has("signatureCipher")) continue
++                if (bestMuxed == null || f.optInt("height") > bestMuxed!!.optInt("height")) bestMuxed = f
+             }
+-
+-            // ANDROID_VR style: adaptive video-only + audio-only streams.
++            bestMuxed?.let {
++                return TrailerStreams(it.optString("url"), null, it.optString("qualityLabel", "YouTube"), yt.ua)
++            }
++            // Adaptive video-only + audio-only streams.
+             val adaptive = streaming.optJSONArray("adaptiveFormats").orJsonArray()
+             var bestVideo: JSONObject? = null
+             var bestAudio: JSONObject? = null
+@@ -125,7 +168,10 @@ private fun youtubeStreams(id: String, client: OkHttpClient): TrailerStreams? {
+                 val mime = f.optString("mimeType")
+                 when {
+                     mime.startsWith("video/mp4") && !mime.contains("av01") -> {
+-                        if (bestVideo == null || f.optInt("height") > bestVideo!!.optInt("height")) bestVideo = f
++                        // Cap at 720p: a trailer card needs no more, and huge streams stall.
++                        if (f.optInt("height") in 1..720 &&
++                            (bestVideo == null || f.optInt("height") > bestVideo!!.optInt("height"))
++                        ) bestVideo = f
+                     }
+                     mime.startsWith("audio/mp4") -> {
+                         val rate = f.optInt("bitrate")
+@@ -135,7 +181,7 @@ private fun youtubeStreams(id: String, client: OkHttpClient): TrailerStreams? {
+             }
+             val video = bestVideo?.optString("url")?.takeIf { it.isNotBlank() } ?: return null
+             val label = bestVideo?.optString("qualityLabel").orEmpty().ifBlank { "YouTube" }
+-            TrailerStreams(video, bestAudio?.optString("url")?.takeIf { it.isNotBlank() }, label)
++            TrailerStreams(video, bestAudio?.optString("url")?.takeIf { it.isNotBlank() }, label, yt.ua)
+         }
+     }.getOrNull()
+ }
+diff --git a/app/src/main/java/com/fuwanime/ui/detail/DetailMeta.kt b/app/src/main/java/com/fuwanime/ui/detail/DetailMeta.kt
+index 7a364ec..ba44b10 100644
+--- a/app/src/main/java/com/fuwanime/ui/detail/DetailMeta.kt
++++ b/app/src/main/java/com/fuwanime/ui/detail/DetailMeta.kt
+@@ -34,9 +34,10 @@ fun watchOrder(current: Anime, seasons: List<SeasonEntry>): List<SeasonEntry> {
+     if (others.isEmpty()) return emptyList()
+     val self = seasons.firstOrNull { it.anime.id == current.id } ?: SeasonEntry(current, "")
+     val all = others + self
+-    // Stable sort: undated entries keep the source order at the end.
+-    return all.filter { it.anime.airedStart.isNotBlank() }.sortedBy { it.anime.airedStart } +
+-        all.filter { it.anime.airedStart.isBlank() }
++    // Release order: full date when known, else the year (search-derived entries often carry
++    // only a year, and sorting by the blank date left them in search order). Undated last.
++    fun year(e: SeasonEntry) = e.anime.displayYear.toIntOrNull() ?: Int.MAX_VALUE
++    return all.sortedWith(compareBy({ year(it) }, { it.anime.airedStart.ifBlank { "9999" } }, { it.anime.title }))
+ }
+ 
+ /** The entry after [currentId] in [ordered], e.g. S2 after S1. */
 diff --git a/app/src/main/java/com/fuwanime/ui/detail/DetailScreen.kt b/app/src/main/java/com/fuwanime/ui/detail/DetailScreen.kt
-index e5cbdd4..c241dac 100644
+index e5cbdd4..48cee0e 100644
 --- a/app/src/main/java/com/fuwanime/ui/detail/DetailScreen.kt
 +++ b/app/src/main/java/com/fuwanime/ui/detail/DetailScreen.kt
 @@ -113,6 +113,7 @@ import androidx.compose.runtime.LaunchedEffect
@@ -140,7 +327,7 @@ index e5cbdd4..c241dac 100644
                              modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp),
                          )
                      }
-@@ -558,46 +607,81 @@ private fun DetailScreen(
+@@ -558,46 +607,77 @@ private fun DetailScreen(
                  if (state.meta != null) {
                      item(key = "anilist") { AniListFooter(onUnlink = vm::unlinkMeta) }
                  }
@@ -219,24 +406,20 @@ index e5cbdd4..c241dac 100644
              }
          }
          val episodeItems: LazyListScope.() -> Unit = {
-+            if (anime != null && state.seasons.isNotEmpty()) {
++            val seasonChips = state.seasons.mapNotNull { e -> seasonChipLabel(e)?.let { e to it } }
++            if (anime != null && seasonChips.size > 1) {
 +                item(key = "season-chips") {
 +                    LazyRow(
 +                        contentPadding = PaddingValues(horizontal = 20.dp),
 +                        horizontalArrangement = Arrangement.spacedBy(8.dp),
 +                        modifier = Modifier.padding(top = 16.dp),
 +                    ) {
-+                        items(state.seasons, key = { "chip-" + it.anime.id }) { entry ->
++                        items(seasonChips, key = { "chip-" + it.first.anime.id }) { (entry, label) ->
 +                            FilterChip(
-+                                selected = entry.anime.id == anime.id,
-+                                // Safest with current state: another season opens its own detail page
-+                                // (its progress/downloads stay keyed to that work), landing on its episodes tab.
-+                                onClick = {
-+                                    if (entry.anime.id != anime.id) {
-+                                        onAnimeClick(entry.anime, "season-episodes-$entryKey")
-+                                    }
-+                                },
-+                                label = { Text(entry.label.ifBlank { entry.anime.title }, maxLines = 1) },
++                                selected = entry.anime.id == (state.episodesAnime?.id ?: anime.id),
++                                // Switch seasons in place: the episode list below swaps, no new page.
++                                onClick = { vm.selectSeason(entry) },
++                                label = { Text(label, maxLines = 1) },
 +                                modifier = Modifier.heightIn(min = 48.dp),
 +                            )
 +                        }
@@ -249,7 +432,7 @@ index e5cbdd4..c241dac 100644
              }
  
              if (state.ranges.size > 1 && state.episodeQuery.isBlank()) {
-@@ -644,7 +728,7 @@ private fun DetailScreen(
+@@ -644,7 +724,7 @@ private fun DetailScreen(
                              .ifBlank { state.meta?.episodeThumbnails?.get(ep.number).orEmpty() }
                              .ifBlank { anime?.let { a -> a.cover.ifBlank { a.poster } }.orEmpty() },
                      )
@@ -258,7 +441,15 @@ index e5cbdd4..c241dac 100644
                      EpisodeRow(
                          shown,
                          progress[ep.id],
-@@ -662,8 +746,7 @@ private fun DetailScreen(
+@@ -655,15 +735,14 @@ private fun DetailScreen(
+                         onMark = { vm.markEpisode(ep, it) },
+                         onRestart = { vm.restartEpisode(ep) },
+                         onMarkBefore = { vm.markBefore(ep) },
+-                        onClick = { anime?.let { onPlay(it, shown, sharedEpisodeKey(ep.id, "detail"), shown.thumbnail) } },
++                        onClick = { (state.episodesAnime ?: anime)?.let { onPlay(it, shown, sharedEpisodeKey(ep.id, "detail"), shown.thumbnail) } },
+                     )
+                     }
+                 }
              }
          
          }
@@ -268,7 +459,7 @@ index e5cbdd4..c241dac 100644
              // Wide windows: info on the left, the long episode list on the right, each scrolling on its own.
              val episodeListState = rememberLazyListState()
              Row(Modifier.fillMaxSize()) {
-@@ -688,7 +771,7 @@ private fun DetailScreen(
+@@ -688,7 +767,7 @@ private fun DetailScreen(
                  modifier = Modifier.fillMaxHeight().readableWidth().hazeSource(hazeState),
              ) {
                  infoItems()
@@ -277,7 +468,7 @@ index e5cbdd4..c241dac 100644
              }
          }
  
-@@ -1318,46 +1401,6 @@ private fun EpisodeDownloadButton(download: DownloadItem?, onDownload: () -> Uni
+@@ -1318,46 +1397,6 @@ private fun EpisodeDownloadButton(download: DownloadItem?, onDownload: () -> Uni
      }
  }
  
@@ -324,7 +515,7 @@ index e5cbdd4..c241dac 100644
  /** Opens the manga this anime adapts. */
  @Composable
  private fun ReadMangaButton(lookup: MangaLookup, onClick: () -> Unit, modifier: Modifier) {
-@@ -1394,3 +1437,54 @@ private fun CastRow(cast: List<CastEntry>) {
+@@ -1394,3 +1433,54 @@ private fun CastRow(cast: List<CastEntry>) {
          }
      }
  }
@@ -380,7 +571,7 @@ index e5cbdd4..c241dac 100644
 +    }
 +}
 diff --git a/app/src/main/java/com/fuwanime/ui/detail/DetailViewModel.kt b/app/src/main/java/com/fuwanime/ui/detail/DetailViewModel.kt
-index 39b489c..659188f 100644
+index 39b489c..a3be1db 100644
 --- a/app/src/main/java/com/fuwanime/ui/detail/DetailViewModel.kt
 +++ b/app/src/main/java/com/fuwanime/ui/detail/DetailViewModel.kt
 @@ -28,6 +28,8 @@ import com.fuwanime.data.local.CollectionStatus
@@ -392,15 +583,49 @@ index 39b489c..659188f 100644
  import com.fuwanime.data.remote.isKuramanimeId
  import com.fuwanime.data.remote.isOtakudesuId
  import com.fuwanime.data.remote.isRajadonghuaId
-@@ -191,6 +193,7 @@ class DetailViewModel(
+@@ -42,6 +44,7 @@ import kotlinx.coroutines.flow.SharingStarted
+ import kotlinx.coroutines.flow.StateFlow
+ import kotlinx.coroutines.flow.asStateFlow
+ import kotlinx.coroutines.flow.first
++import kotlinx.coroutines.flow.flatMapLatest
+ import kotlinx.coroutines.flow.map
+ import kotlinx.coroutines.flow.stateIn
+ import kotlinx.coroutines.flow.update
+@@ -73,6 +76,8 @@ data class DetailUiState(
+     val similar: List<Anime> = emptyList(),
+     /** The whole franchise in airing order (this anime included), shown as "Season & Terkait". */
+     val seasons: List<SeasonEntry> = emptyList(),
++    /** Season whose episodes the episodes tab shows in place; null = this anime itself. */
++    val episodesAnime: Anime? = null,
+     /** AniList score, tags and next airing episode; null until (or unless) the anime is linked. */
+     val meta: AnimeMeta? = null,
+     /** "Baca versi manga": where the lookup of the source manga stands. */
+@@ -117,8 +122,11 @@ class DetailViewModel(
+     val preference: StateFlow<ContentPreferenceEntity?> =
+         library.titlePreference("ANIME", animeId).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+ 
++    private val episodesAnimeId = MutableStateFlow(animeId)
++    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+     val progress: StateFlow<Map<String, WatchHistoryEntity>> =
+-        library.progressFor(animeId).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
++        episodesAnimeId.flatMapLatest { library.progressFor(it) }
++            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+ 
+     private var episodeJob: Job? = null
+     private var searchJob: Job? = null
+@@ -190,7 +198,10 @@ class DetailViewModel(
+                     }
                      // Before loadSimilar (a suspend network call), so a quick "Tonton" finds the link.
                      loadMeta(d.anime)
-                     loadSimilar(d.anime)
-+                    if (d.seasons.isEmpty()) loadFranchiseFromSearch(d.anime)
+-                    loadSimilar(d.anime)
++                    viewModelScope.launch {
++                        if (d.seasons.isEmpty()) loadFranchiseFromSearch(d.anime)
++                        loadSimilar(d.anime)
++                    }
                  }
                  .onFailure { e ->
                      _state.update { it.copy(loadingInfo = false, infoError = e.friendlyText()) }
-@@ -201,6 +204,34 @@ class DetailViewModel(
+@@ -201,35 +212,79 @@ class DetailViewModel(
          }
      }
  
@@ -411,10 +636,11 @@ index 39b489c..659188f 100644
 +     * base title (season suffix stripped) and keep titles that start with it — seasons, movies
 +     * and specials of the same series — ordered by release year.
 +     */
-+    private fun loadFranchiseFromSearch(anime: Anime) {
-+        val base = baseTitle(anime.title)
-+        if (base.isBlank()) return
-+        viewModelScope.launch {
++    private suspend fun loadFranchiseFromSearch(anime: Anime) {
++        // Try several bases: a season suffix, a ": subtitle" (movies/specials), so the same
++        // franchise list is found from any entry of the series, not only from season 1.
++        var best: Pair<String, List<Anime>>? = null
++        for (base in franchiseBases(anime.title)) {
 +            val found = when {
 +                isAnime3rbId(anime.id) -> repo.anime3rbSearch(base).getOrNull()
 +                isAnimeSlayerId(anime.id) -> repo.animeSlayerSearch(base).getOrNull()
@@ -423,19 +649,160 @@ index 39b489c..659188f 100644
 +            val franchise = found
 +                .filter { it.id.isNotBlank() && isFranchiseTitle(it.title, base) }
 +                .distinctBy { it.id }
-+            if (franchise.none { it.id != anime.id }) return@launch
-+            val entries = franchise.map { SeasonEntry(it, seasonLabel(it.title, base)) }
-+            _state.update { s ->
-+                if (s.anime?.id != anime.id || s.seasons.isNotEmpty()) s
-+                else s.copy(seasons = watchOrder(anime, entries))
-+            }
++            if (franchise.size > (best?.second?.size ?: 1)) best = base to franchise
++            if (franchise.size >= 3 && franchise.any { it.id == anime.id }) break
++        }
++        val (base, franchise) = best ?: return
++        if (franchise.none { it.id != anime.id }) return
++        val entries = franchise.map { SeasonEntry(it, seasonLabel(it.title, base)) }
++        _state.update { s ->
++            if (s.anime?.id != anime.id || s.seasons.isNotEmpty()) s
++            else s.copy(seasons = watchOrder(anime, entries))
 +        }
 +    }
 +
      /** Titles whose genres resemble this anime's, from a genre-filtered pool, without its own franchise. */
      private suspend fun loadSimilar(anime: Anime) {
          if (anime.genres.isEmpty()) return
-@@ -479,3 +510,38 @@ class DetailViewModel(
+         val candidates = repo.similarCandidates(anime).getOrNull().orEmpty()
+         _state.update { s ->
+             if (s.anime?.id != anime.id) return@update s
+-            s.copy(similar = rankSimilar(anime, candidates, exclude = s.seasons.map { it.anime.id }.toSet()))
++            s.copy(similar = rankSimilar(anime, candidates.filterNot { c -> franchiseBases(anime.title).any { isFranchiseTitle(c.title, it) } }, exclude = s.seasons.map { it.anime.id }.toSet()))
+         }
+     }
+ 
++    /** Episodes tab season switch: swap the episode list in place, no new page. */
++    fun selectSeason(entry: SeasonEntry) {
++        val target = if (entry.anime.id == animeId) null else entry.anime
++        if (_state.value.episodesAnime?.id == target?.id) return
++        _state.update { it.copy(episodesAnime = target, episodes = emptyList(), firstEpisode = null) }
++        episodesAnimeId.value = target?.id ?: animeId
++        loadEpisodes()
++    }
++
++    private fun episodesId(): String = _state.value.episodesAnime?.id ?: animeId
++    private fun episodesOwner(): Anime? = _state.value.episodesAnime ?: _state.value.anime
++
+     fun loadEpisodes() {
+         episodeJob?.cancel()
+         _state.update { it.copy(loadingEpisodes = true, episodesError = null) }
+         episodeJob = viewModelScope.launch {
+-            val newest = repo.episodePage(animeId, 0).getOrElse { e ->
++            val newest = repo.episodePage(episodesId(), 0).getOrElse { e ->
+                 _state.update { it.copy(loadingEpisodes = false, episodesError = e.friendlyText()) }
+                 return@launch
+             }
+             val latest = newest.maxOfOrNull { it.sortKey }?.takeIf { it != Double.MAX_VALUE }
+             val pageCount = when {
+                 // Kuramanime/Raja Donghua return the whole list on page 0, regardless of episode number.
+-                isKuramanimeId(animeId) || isRajadonghuaId(animeId) || isOtakudesuId(animeId) -> 1
++                isKuramanimeId(episodesId()) || isRajadonghuaId(episodesId()) || isOtakudesuId(episodesId()) -> 1
+                 newest.size < EPISODE_PAGE_SIZE || latest == null -> 1
+                 else -> ceil(latest / EPISODE_PAGE_SIZE).toInt().coerceAtLeast(1)
+             }
+             val ranges = buildRanges(pageCount, latest)
+ 
+             // Open on the page with the user's last-watched episode, otherwise on episode 1.
+-            val history = library.continueWatching(500).first().firstOrNull { it.animeId == animeId }
++            val history = library.continueWatching(500).first().firstOrNull { it.animeId == episodesId() }
+             val resumePage = history?.let { h ->
+                 val n = h.episodeNumber.toDoubleOrNull()
+                 if (latest != null && n != null) ((latest - n) / EPISODE_PAGE_SIZE).toInt().coerceIn(0, pageCount - 1) else null
+@@ -255,7 +310,7 @@ class DetailViewModel(
+     fun selectPage(page: Int) {
+         _state.update { it.copy(selectedPage = page, loadingEpisodes = true, episodesError = null, episodeQuery = "") }
+         viewModelScope.launch {
+-            repo.episodePage(animeId, page)
++            repo.episodePage(episodesId(), page)
+                 .onSuccess { eps ->
+                     if (eps.isEmpty() && page > 0) {
+                         // Our page-count estimate overshot (gaps in numbering); drop the empty range.
+@@ -275,7 +330,7 @@ class DetailViewModel(
+     private suspend fun updatePrimary(loaded: List<Episode>, page: Int) {
+         if (_state.value.firstEpisode != null) return
+         val lastPage = _state.value.ranges.maxOfOrNull { it.page } ?: 0
+-        val pageEpisodes = if (page == lastPage) loaded else repo.episodePage(animeId, lastPage).getOrNull().orEmpty()
++        val pageEpisodes = if (page == lastPage) loaded else repo.episodePage(episodesId(), lastPage).getOrNull().orEmpty()
+         _state.update { it.copy(firstEpisode = pageEpisodes.minByOrNull { e -> e.sortKey }) }
+     }
+ 
+@@ -292,7 +347,7 @@ class DetailViewModel(
+         searchJob = viewModelScope.launch {
+             delay(350)
+             _state.update { it.copy(loadingEpisodes = true, episodesError = null) }
+-            repo.searchEpisodes(animeId, digits)
++            repo.searchEpisodes(episodesId(), digits)
+                 .onSuccess { eps ->
+                     // Exact match first, then the rest of the substring matches.
+                     val sorted = eps.sortedWith(compareBy<Episode> { it.number != digits }.thenBy { it.sortKey })
+@@ -303,8 +358,10 @@ class DetailViewModel(
+     }
+ 
+     /** episodeId -> download, for the per-episode download button. */
++    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+     val downloadMap: StateFlow<Map<String, DownloadItem>> =
+-        downloads.forAnime(animeId).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
++        episodesAnimeId.flatMapLatest { downloads.forAnime(it) }
++            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+ 
+     /** Resolved by the screen against the app locale; a lambda so counts can use plurals. */
+     private val _messages = MutableStateFlow<((Resources) -> String)?>(null)
+@@ -314,7 +371,7 @@ class DetailViewModel(
+     fun messageShown() { _messages.value = null }
+ 
+     fun download(episode: Episode) {
+-        val anime = _state.value.anime ?: return
++        val anime = episodesOwner() ?: return
+         viewModelScope.launch {
+             val prefs = settings.settings.first()
+             say(R.string.watch_msg_preparing_episode, episode.number)
+@@ -334,20 +391,20 @@ class DetailViewModel(
+      * queued. At most [MAX_BULK_DOWNLOAD] per tap, starting at the low end, so "90 to 120" queues 90 first.
+      */
+     fun downloadEpisodes(from: Double?, to: Double?) {
+-        val anime = _state.value.anime ?: return
++        val anime = episodesOwner() ?: return
+         viewModelScope.launch {
+-            val newest = repo.episodePage(animeId, 0).getOrNull()?.maxByOrNull { it.sortKey }
++            val newest = repo.episodePage(episodesId(), 0).getOrNull()?.maxByOrNull { it.sortKey }
+             if (newest == null || newest.sortKey == Double.MAX_VALUE) {
+                 say(R.string.watch_msg_no_episodes_download)
+                 return@launch
+             }
+             val pageCount = ceil(newest.sortKey / EPISODE_PAGE_SIZE).toInt().coerceAtLeast(1)
+-            val inFlight = downloads.forAnime(animeId).first()
+-            val all = if (isKuramanimeId(animeId) || isRajadonghuaId(animeId) || isOtakudesuId(animeId)) {
+-                repo.episodePage(animeId, 0).getOrNull().orEmpty()
++            val inFlight = downloads.forAnime(episodesId()).first()
++            val all = if (isKuramanimeId(episodesId()) || isRajadonghuaId(episodesId()) || isOtakudesuId(episodesId())) {
++                repo.episodePage(episodesId(), 0).getOrNull().orEmpty()
+             } else {
+                 (pageCount - 1 downTo 0).flatMap { page ->
+-                    repo.episodePage(animeId, page).getOrNull().orEmpty()
++                    repo.episodePage(episodesId(), page).getOrNull().orEmpty()
+                 }
+             }
+             val pending = all.filter { ep -> inFlight[ep.id]?.let { it.state == DownloadState.DONE || it.inProgress } != true }
+@@ -446,7 +503,7 @@ class DetailViewModel(
+     }
+ 
+     fun markEpisode(episode: Episode, watched: Boolean) {
+-        val anime = _state.value.anime ?: return
++        val anime = episodesOwner() ?: return
+         viewModelScope.launch {
+             library.markEpisode(anime, episode, watched)
+             say(R.string.ux_progress_updated)
+@@ -459,7 +516,7 @@ class DetailViewModel(
+     }
+ 
+     fun markBefore(episode: Episode) {
+-        val anime = _state.value.anime ?: return
++        val anime = episodesOwner() ?: return
+         val targets = _state.value.episodes.filter { it.sortKey < episode.sortKey }
+         viewModelScope.launch {
+             library.markEpisodes(anime, targets, true)
+@@ -479,3 +536,72 @@ class DetailViewModel(
  fun episodesInRange(episodes: List<Episode>, from: Double?, to: Double?): List<Episode> =
      episodes.filter { it.sortKey != Double.MAX_VALUE && (from == null || it.sortKey >= from) && (to == null || it.sortKey <= to) }
          .sortedBy { it.sortKey }
@@ -449,6 +816,7 @@ index 39b489c..659188f 100644
 +        Regex("""(?i)\s*[-:]?\s*final\s+season\s*$"""),
 +        Regex("""\s*[-:]?\s*الموسم\s+\S+\s*$"""),
 +        Regex("""\s*[-:]?\s*الجزء\s+\S+\s*$"""),
++        Regex("""(?i)\s*[-:]?\s*(the\s+)?(movie|special|ova|ona)\s*\d*\s*$"""),
 +    )
 +    var changed = true
 +    while (changed) {
@@ -470,12 +838,45 @@ index 39b489c..659188f 100644
 +/** Same franchise: the title is the base title, or continues it after a separator (season, movie, special). */
 +fun isFranchiseTitle(title: String, base: String): Boolean {
 +    val t = title.trim()
-+    if (!t.startsWith(base, ignoreCase = true)) return false
-+    val rest = t.drop(base.length)
-+    return rest.isEmpty() || !rest.first().isLetterOrDigit()
++    val i = t.indexOf(base, ignoreCase = true)
++    if (i < 0) return false
++    val beforeOk = i == 0 || !t[i - 1].isLetterOrDigit()
++    val rest = t.drop(i + base.length)
++    return beforeOk && (rest.isEmpty() || !rest.first().isLetterOrDigit())
++}
++
++/** Candidate franchise bases for a title, most specific first. */
++fun franchiseBases(title: String): List<String> {
++    val t = title.trim()
++    val out = linkedSetOf<String>()
++    out += baseTitle(t)
++    t.substringBefore(':').trim().takeIf { it.length >= 3 }?.let { out += baseTitle(it) }
++    t.substringBefore(" - ").trim().takeIf { it.length >= 3 }?.let { out += baseTitle(it) }
++    // Spin-offs put the series name last ("Squishy! Black Clover"): try the tail after "! ".
++    t.substringAfter("! ", "").trim().takeIf { it.length >= 3 }?.let { out += baseTitle(it) }
++    return out.filter { it.isNotBlank() }
++}
++
++/**
++ * Short chip label when [entry] is an actual season (not a movie/special/spin-off); null otherwise,
++ * so the episodes tab shows clean season chips only. Arabic label, matching the app's first language.
++ */
++fun seasonChipLabel(entry: SeasonEntry): String? {
++    val type = entry.anime.type.lowercase()
++    if (type.contains("movie") || type.contains("special") || type.contains("ova")) return null
++    val title = entry.anime.title.trim()
++    val label = entry.label.trim()
++    Regex("""(?i)(\d+)(st|nd|rd|th)\s+season""").find(title)?.let { return "الموسم ${it.groupValues[1]}" }
++    Regex("""(?i)season\s*(\d+)""").find(title)?.let { return "الموسم ${it.groupValues[1]}" }
++    Regex("""(?i)^s(\d+)$""").find(label)?.let { return "الموسم ${it.groupValues[1]}" }
++    if (title.contains("final season", true) || label.contains("final", true)) return "الموسم الأخير"
++    Regex("""الموسم\s+(\S+)""").find(title)?.let { return "الموسم ${it.groupValues[1]}" }
++    // The base work itself (no season suffix, series type) is season 1.
++    if (label.isBlank() && (type.isBlank() || type.contains("tv") || type.contains("مسلسل"))) return "الموسم 1"
++    return null
 +}
 diff --git a/app/src/main/java/com/fuwanime/ui/detail/TrailerDialog.kt b/app/src/main/java/com/fuwanime/ui/detail/TrailerDialog.kt
-index 51fd008..4704f6e 100644
+index 51fd008..6f6c190 100644
 --- a/app/src/main/java/com/fuwanime/ui/detail/TrailerDialog.kt
 +++ b/app/src/main/java/com/fuwanime/ui/detail/TrailerDialog.kt
 @@ -64,11 +64,17 @@ fun InlineTrailerPlayer(
@@ -492,13 +893,48 @@ index 51fd008..4704f6e 100644
 +    // with its header, search and title around the video.
 +    val attempts = remember(trailerUrl, embedOnly) {
 +        val all = trailerAttempts(trailerUrl)
-+        if (embedOnly) all.filter { it.html != null }.ifEmpty { all.filter { it.url.contains("/embed/") } } else all
++        if (embedOnly) embedAttempts(trailerUrl).ifEmpty { all.filter { it.url.contains("/embed/") } } else all
 +    }
      var strategy by remember(trailerUrl) { mutableIntStateOf(0) }
      var embedError by remember(trailerUrl) { mutableStateOf(attempts.isEmpty()) }
      androidx.compose.runtime.LaunchedEffect(attempts, strategy) {
+@@ -101,7 +107,11 @@ fun InlineTrailerPlayer(
+                 AndroidView(
+                     modifier = Modifier.fillMaxSize(),
+                     factory = { ctx ->
+-                        trailerWebView(ctx, attempts[strategy]) { embedError = true }
++                        trailerWebView(ctx, attempts[strategy]) {
++                            // Advance the ladder on an embed error; only the last attempt
++                            // failing shows the clean error message.
++                            if (strategy < attempts.lastIndex) strategy++ else embedError = true
++                        }
+                     },
+                     update = { /* the trailer URL never changes for this item */ },
+                 )
+@@ -293,3 +303,21 @@ internal fun embedUrl(url: String): String? {
+ internal fun youTubeEmbed(id: String): String =
+     "https://www.youtube.com/embed/$id" +
+         "?autoplay=1&playsinline=1&rel=0&enablejsapi=1&origin=https%3A%2F%2Fwww.youtube.com"
++
++/** Clean embed-only ladder for the detail card: video filling its area, no YouTube page chrome. */
++internal fun embedAttempts(trailerUrl: String): List<TrailerAttempt> {
++    val id = com.fuwanime.data.remote.trailerVideoId(trailerUrl)
++    if (id == null) {
++        val embed = embedUrl(trailerUrl) ?: return emptyList()
++        return listOf(TrailerAttempt(embed, DESKTOP_UA, wrapperHtml(embed), PLAYER_ORIGIN))
++    }
++    val yt = youTubeEmbed(id)
++    val nocookie = "https://www.youtube-nocookie.com/embed/$id" +
++        "?autoplay=1&playsinline=1&rel=0&enablejsapi=1&origin=https%3A%2F%2Fwww.youtube.com"
++    return listOf(
++        TrailerAttempt(yt, DESKTOP_UA, wrapperHtml(yt), PLAYER_ORIGIN),
++        TrailerAttempt(nocookie, DESKTOP_UA, wrapperHtml(nocookie), PLAYER_ORIGIN),
++        TrailerAttempt(yt, MOBILE_UA, null, null),
++        TrailerAttempt(nocookie, MOBILE_UA, null, null),
++    )
++}
 diff --git a/app/src/main/java/com/fuwanime/ui/detail/TrailerPlayerScreen.kt b/app/src/main/java/com/fuwanime/ui/detail/TrailerPlayerScreen.kt
-index 5227d70..1bda7d8 100644
+index 5227d70..0ed6c2c 100644
 --- a/app/src/main/java/com/fuwanime/ui/detail/TrailerPlayerScreen.kt
 +++ b/app/src/main/java/com/fuwanime/ui/detail/TrailerPlayerScreen.kt
 @@ -2,6 +2,15 @@ package com.fuwanime.ui.detail
@@ -517,7 +953,15 @@ index 5227d70..1bda7d8 100644
  import androidx.compose.foundation.layout.Box
  import androidx.compose.foundation.layout.Column
  import androidx.compose.foundation.layout.Row
-@@ -135,7 +144,7 @@ fun TrailerPlayerRoute(
+@@ -39,6 +48,7 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
+ import androidx.media3.exoplayer.ExoPlayer
+ import androidx.media3.exoplayer.source.MergingMediaSource
+ import androidx.media3.exoplayer.source.ProgressiveMediaSource
++import androidx.media3.exoplayer.hls.HlsMediaSource
+ import androidx.media3.ui.AspectRatioFrameLayout
+ import androidx.media3.ui.PlayerView
+ import com.fuwanime.data.remote.TrailerStreams
+@@ -135,14 +145,16 @@ fun TrailerPlayerRoute(
  
  /** Media3 player for the resolved trailer stream; reports READY/playing and errors back up. */
  @Composable
@@ -526,7 +970,17 @@ index 5227d70..1bda7d8 100644
      val context = LocalContext.current
      val player = remember(streams) {
          val dataSource = OkHttpDataSource.Factory(OkHttpClient())
-@@ -170,7 +179,7 @@ private fun TrailerExoPlayer(streams: TrailerStreams, onConfirmed: () -> Unit, o
+             .setUserAgent(streams.userAgent)
+             .setDefaultRequestProperties(mapOf("Referer" to "https://www.youtube.com/"))
+         val factory = ProgressiveMediaSource.Factory(dataSource)
+-        val mediaSource = streams.audio?.let { audio ->
++        val mediaSource = if (streams.video.contains(".m3u8")) {
++            HlsMediaSource.Factory(dataSource).createMediaSource(MediaItem.fromUri(streams.video))
++        } else streams.audio?.let { audio ->
+             // ANDROID_VR hands out video-only + audio-only streams; play them as one item.
+             MergingMediaSource(
+                 factory.createMediaSource(MediaItem.fromUri(streams.video)),
+@@ -170,7 +182,7 @@ private fun TrailerExoPlayer(streams: TrailerStreams, onConfirmed: () -> Unit, o
      }
      DisposableEffect(player) { onDispose { player.release() } }
      AndroidView(
@@ -535,7 +989,7 @@ index 5227d70..1bda7d8 100644
          factory = { ctx ->
              PlayerView(ctx).apply {
                  this.player = player
-@@ -183,3 +192,94 @@ private fun TrailerExoPlayer(streams: TrailerStreams, onConfirmed: () -> Unit, o
+@@ -183,3 +195,94 @@ private fun TrailerExoPlayer(streams: TrailerStreams, onConfirmed: () -> Unit, o
          update = { it.player = player },
      )
  }
