@@ -1,0 +1,34 @@
+name: Build Aenima Android
+"on":
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/build-aenima.yml"
+      - "patches/aenima-detail-tabs.patch"
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Clone Aenima and apply patch
+        run: |
+          git clone https://github.com/d3ffen/aenima.git app
+          cd app
+          git checkout 52fa1c4af524519f0fe943cdfbefaefad9cbcf5d
+          git apply ../patches/aenima-detail-tabs.patch
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Build debug APK
+        working-directory: app
+        env:
+          VERSION_CODE: "14"
+          VERSION_NAME: "1.0.13-ar"
+        run: ./gradlew :app:assembleDebug -PskipRust=true --stacktrace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aenima-android-arm64
+          path: app/app/build/outputs/apk/debug/*arm64-v8a*.apk
+          retention-days: 7
+          if-no-files-found: error
