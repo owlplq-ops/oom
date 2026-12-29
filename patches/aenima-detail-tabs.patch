@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index 4bb020a..af7121f 100644
+index 4bb020a..06f2456 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -54,7 +54,7 @@ android {
@@ -11,7 +11,7 @@ index 4bb020a..af7121f 100644
      versionName = System.getenv("VERSION_NAME") ?: "3.6.0"
      // Instrumented tests exercise the real Comix OCR/translation pipeline on an emulator.
      testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-@@ -68,6 +68,56 @@ android {
+@@ -68,6 +68,15 @@ android {
    }
  
    signingConfigs {
@@ -19,56 +19,15 @@ index 4bb020a..af7121f 100644
 +    // so every build had a different certificate and could not install over the last.
 +    // This is a throwaway debug key (password "android"), embedded so all builds share it.
 +    create("pinnedDebug") {
-+      val pinned = layout.buildDirectory.file("pinned-debug.p12").get().asFile
-+      pinned.parentFile.mkdirs()
-+      pinned.writeBytes(java.util.Base64.getDecoder().decode(
-+    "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"
-+      ))
-+      storeFile = pinned
++      storeFile = file("pinned-debug.p12")
 +      storePassword = "android"
 +      keyAlias = "androiddebugkey"
 +      keyPassword = "android"
-+      storeType = "PKCS12"
 +    }
      if (releaseKeystore != null && !releasePassword.isNullOrBlank()) {
        create("release") {
          storeFile = releaseKeystore
-@@ -88,6 +138,7 @@ android {
+@@ -88,6 +97,7 @@ android {
      debug {
        applicationIdSuffix = ".debug"
        versionNameSuffix = "-debug"
@@ -76,6 +35,66 @@ index 4bb020a..af7121f 100644
      }
    }
    compileOptions {
+diff --git a/app/pinned-debug.p12 b/app/pinned-debug.p12
+new file mode 100644
+index 0000000000000000000000000000000000000000..3d844e46f68a81d3bbb92e9166f16caee4e0326e
+GIT binary patch
+literal 2690
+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
+Rge8a>%wuc$aqV9+{{t&>&h7vJ
+
+literal 0
+HcmV?d00001
+
 diff --git a/app/src/main/java/com/fuwanime/FuwaApp.kt b/app/src/main/java/com/fuwanime/FuwaApp.kt
 index 7736574..35ed47c 100644
 --- a/app/src/main/java/com/fuwanime/FuwaApp.kt
